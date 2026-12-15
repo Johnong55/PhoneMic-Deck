@@ -1,0 +1,22 @@
+# Local driver & binaries
+vbcable/
+release/
+
+# Android build intermediates & binaries
+android-app/build/
+
+# Runtime logs, user config & caches
+pc-app/phonemic_pc.log*
+pc-app/config.json
+pc-app/stderr_diag.txt
+__pycache__/
+*.pyc
+
+# Pre-converted audio WAVs (auto-downloaded via scripts/download-sounds.py, bundled in GitHub Release zip)
+sounds/valorant/*.wav
+sounds/memes/*.wav
+sounds/custom/*.wav
+sounds/custom/*.mp3
+sounds/custom/*.ogg
+sounds/custom/*.m4a
+sounds/custom/*.flac

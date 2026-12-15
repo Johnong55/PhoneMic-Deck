@@ -1,0 +1,242 @@
+[
+  {
+    "id": "val_raze",
+    "title": "Raze Ult",
+    "subtitle": "Fire in the hole!",
+    "category": "valorant",
+    "color": "#EA580C",
+    "url": "https://www.myinstants.com/media/sounds/raze-fire-in-the-hole.mp3"
+  },
+  {
+    "id": "val_jett",
+    "title": "Jett Ult",
+    "subtitle": "Watch this!",
+    "category": "valorant",
+    "color": "#0284C7",
+    "url": "https://www.myinstants.com/media/sounds/jett-ult.mp3"
+  },
+  {
+    "id": "val_sova",
+    "title": "Sova Ult",
+    "subtitle": "Nowhere to run!",
+    "category": "valorant",
+    "color": "#2563EB",
+    "url": "https://www.myinstants.com/media/sounds/sova-no-where-to-run.mp3"
+  },
+  {
+    "id": "val_reyna",
+    "title": "Reyna Ult",
+    "subtitle": "The hunt begins!",
+    "category": "valorant",
+    "color": "#9333EA",
+    "url": "https://www.myinstants.com/media/sounds/the-hunt-begins.mp3"
+  },
+  {
+    "id": "val_brim",
+    "title": "Brimstone Ult",
+    "subtitle": "Open up the sky!",
+    "category": "valorant",
+    "color": "#C2410C",
+    "url": "https://www.myinstants.com/media/sounds/valorant-brimstone-ulti.mp3"
+  },
+  {
+    "id": "val_sage",
+    "title": "Sage Ult",
+    "subtitle": "Not kill my allies!",
+    "category": "valorant",
+    "color": "#0D9488",
+    "url": "https://www.myinstants.com/media/sounds/you-will-not-kill-my-allies.mp3"
+  },
+  {
+    "id": "val_chamber",
+    "title": "Chamber Ult",
+    "subtitle": "Let's play!",
+    "category": "valorant",
+    "color": "#CA8A04",
+    "url": "https://www.myinstants.com/media/sounds/you-want-to-play-lets-play.mp3"
+  },
+  {
+    "id": "val_phoenix",
+    "title": "Phoenix Ult",
+    "subtitle": "Joke's over!",
+    "category": "valorant",
+    "color": "#DC2626",
+    "url": "https://www.myinstants.com/media/sounds/y2mate_2KYMDy2.mp3"
+  },
+  {
+    "id": "val_viper",
+    "title": "Viper Ult",
+    "subtitle": "Welcome to my world!",
+    "category": "valorant",
+    "color": "#15803D",
+    "url": "https://www.myinstants.com/media/sounds/welcome-to-my-world.mp3"
+  },
+  {
+    "id": "val_omen",
+    "title": "Omen TP",
+    "subtitle": "Teleport Sound",
+    "category": "valorant",
+    "color": "#4338CA",
+    "url": "https://www.myinstants.com/media/sounds/omen-tp_cuPQSC1.mp3"
+  },
+  {
+    "id": "val_yoru",
+    "title": "Yoru Ult",
+    "subtitle": "Who's next?",
+    "category": "valorant",
+    "color": "#1D4ED8",
+    "url": "https://www.myinstants.com/media/sounds/whos-next_bvNB8jw.mp3"
+  },
+  {
+    "id": "val_neon",
+    "title": "Neon Ult",
+    "subtitle": "Hoy! I'm pissed!",
+    "category": "valorant",
+    "color": "#0891B2",
+    "url": "https://www.myinstants.com/media/sounds/neon-ult.mp3"
+  },
+  {
+    "id": "val_gekko",
+    "title": "Gekko Ult",
+    "subtitle": "Monster on the loose!",
+    "category": "valorant",
+    "color": "#65A30D",
+    "url": "https://www.myinstants.com/media/sounds/monster-on-the-loose-gekko.mp3"
+  },
+  {
+    "id": "val_iso",
+    "title": "Iso Ult",
+    "subtitle": "It's you and me!",
+    "category": "valorant",
+    "color": "#7C3AED",
+    "url": "https://www.myinstants.com/media/sounds/iso-valorant.mp3"
+  },
+  {
+    "id": "val_spike_defuse",
+    "title": "Fake Defuse",
+    "subtitle": "Spike Defuse!",
+    "category": "valorant",
+    "color": "#059669",
+    "url": "https://www.myinstants.com/media/sounds/defuse-spike-valorant.mp3"
+  },
+  {
+    "id": "val_spike_plant",
+    "title": "Fake Plant",
+    "subtitle": "Spike Planted!",
+    "category": "valorant",
+    "color": "#B91C1C",
+    "url": "https://www.myinstants.com/media/sounds/valorant-spike-planted-female-voice.mp3"
+  },
+  {
+    "id": "val_ace",
+    "title": "Valorant ACE",
+    "subtitle": "ACE Sound!",
+    "category": "valorant",
+    "color": "#D97706",
+    "url": "https://www.myinstants.com/media/sounds/valorant-ace-sound.mp3"
+  },
+  {
+    "id": "val_revive_jett",
+    "title": "Revive Me Jett",
+    "subtitle": "Meme Valorant",
+    "category": "valorant",
+    "color": "#0369A1",
+    "url": "https://www.myinstants.com/media/sounds/jett-revive-me-you-can-now-use-your-ult-mp3cut.mp3"
+  },
+  {
+    "id": "meme_vine_boom",
+    "title": "Vine Boom",
+    "subtitle": "Bùm!",
+    "category": "memes",
+    "color": "#475569",
+    "url": "https://www.myinstants.com/media/sounds/vine-boom.mp3"
+  },
+  {
+    "id": "meme_bruh",
+    "title": "Bruh",
+    "subtitle": "Bruh...",
+    "category": "memes",
+    "color": "#64748B",
+    "url": "https://www.myinstants.com/media/sounds/bruh-sound-effect_WstdzdM.mp3"
+  },
+  {
+    "id": "meme_emotional",
+    "title": "Emotional Damage",
+    "subtitle": "Steven He",
+    "category": "memes",
+    "color": "#E11D48",
+    "url": "https://www.myinstants.com/media/sounds/emotional-damage-meme.mp3"
+  },
+  {
+    "id": "meme_sad_violin",
+    "title": "Sad Violin",
+    "subtitle": "Buồn quá...",
+    "category": "memes",
+    "color": "#4F46E5",
+    "url": "https://www.myinstants.com/media/sounds/meme-violin-sad-violin.mp3"
+  },
+  {
+    "id": "meme_airhorn",
+    "title": "MLG Airhorn",
+    "subtitle": "Bíp bíp bíp!",
+    "category": "memes",
+    "color": "#EA580C",
+    "url": "https://www.myinstants.com/media/sounds/airhorn.mp3"
+  },
+  {
+    "id": "meme_bonk",
+    "title": "Bonk!",
+    "subtitle": "Gõ đầu",
+    "category": "memes",
+    "color": "#D97706",
+    "url": "https://www.myinstants.com/media/sounds/improved-bonk-sound.mp3"
+  },
+  {
+    "id": "meme_fart",
+    "title": "Reverb Fart",
+    "subtitle": "Đánh rắm vang",
+    "category": "memes",
+    "color": "#65A30D",
+    "url": "https://www.myinstants.com/media/sounds/fart-with-reverb.mp3"
+  },
+  {
+    "id": "meme_huh",
+    "title": "HUH? Cat",
+    "subtitle": "Mèo ngơ ngác",
+    "category": "memes",
+    "color": "#0284C7",
+    "url": "https://www.myinstants.com/media/sounds/huh-cat-meme.mp3"
+  },
+  {
+    "id": "meme_sus",
+    "title": "Among Us SUS",
+    "subtitle": "Impostor!",
+    "category": "memes",
+    "color": "#DC2626",
+    "url": "https://www.myinstants.com/media/sounds/among-us-role-reveal-sound.mp3"
+  },
+  {
+    "id": "meme_mission_failed",
+    "title": "Mission Failed",
+    "subtitle": "Next time...",
+    "category": "memes",
+    "color": "#334155",
+    "url": "https://www.myinstants.com/media/sounds/mission-failed-well-get-em-next-time-sound-effect-zxhixnbk.mp3"
+  },
+  {
+    "id": "meme_crickets",
+    "title": "Dế kêu im lặng",
+    "subtitle": "Im lặng khó xử",
+    "category": "memes",
+    "color": "#15803D",
+    "url": "https://www.myinstants.com/media/sounds/awkward-silence-crickets-chirping-meme.mp3"
+  },
+  {
+    "id": "meme_nani",
+    "title": "Nani?!",
+    "subtitle": "Omae wa mou...",
+    "category": "memes",
+    "color": "#9333EA",
+    "url": "https://www.myinstants.com/media/sounds/nani_Pmxf5n3.mp3"
+  }
+]
