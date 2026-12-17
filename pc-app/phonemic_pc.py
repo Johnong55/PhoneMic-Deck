@@ -803,31 +803,44 @@ WEB_DECK_HTML = """<!DOCTYPE html>
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <title>PhoneMic Deck — Stream Deck & Live Mic</title>
 <style>
+  :root {
+    --bg: #000000;
+    --card: #0d0d0d;
+    --border: #3a3a3a;
+    --ink: #ffffff;
+    --muted: #9a9a9a;
+    --inv-bg: #ffffff;
+    --inv-ink: #000000;
+  }
+  body.light {
+    --bg: #ffffff;
+    --card: #f8f8f8;
+    --border: #c8c8c8;
+    --ink: #000000;
+    --muted: #555555;
+    --inv-bg: #000000;
+    --inv-ink: #ffffff;
+  }
   * { box-sizing: border-box; }
-  body { margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background: #0f172a; color: #f8fafc; }
-  .wrap { max-width: 1080px; margin: 0 auto; padding: 18px; }
-  .topbar { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; background: #1e293b; border-radius: 16px; padding: 14px 18px; margin-bottom: 16px; }
-  .title { font-size: 20px; font-weight: 800; display: flex; align-items: center; gap: 10px; }
-  .pill { font-size: 12px; font-weight: 700; padding: 5px 12px; border-radius: 999px; background: #334155; }
-  .pill.live { background: #16a34a; }
-  .pill.muted { background: #d97706; }
-  .controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
-  button { border: 0; border-radius: 10px; padding: 9px 14px; font-weight: 700; cursor: pointer; color: #fff; background: #334155; transition: transform .08s, opacity .15s; }
+  body { margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background: var(--bg); color: var(--ink); }
+  .wrap { max-width: 1080px; margin: 0 auto; padding: 16px; }
+  .topbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 12px 16px; margin-bottom: 12px; }
+  .title { font-size: 18px; font-weight: 800; display: flex; align-items: center; gap: 10px; }
+  .pill { font-size: 11px; font-weight: 700; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--bg); color: var(--muted); }
+  .pill.live { background: var(--inv-bg); color: var(--inv-ink); border-color: var(--inv-bg); }
+  .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  button, .upload-btn { border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; font-weight: 700; font-size: 12px; cursor: pointer; color: var(--ink); background: var(--card); transition: transform .08s; }
   button:active { transform: scale(0.96); }
-  button.stop { background: #dc2626; }
-  button.primary { background: #0284c7; }
-  .bar { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; justify-content: space-between; background: #1e293b; border-radius: 14px; padding: 12px 16px; margin-bottom: 16px; }
-  .tabs { display: flex; gap: 8px; flex-wrap: wrap; }
-  .tab { background: #0f172a; color: #94a3b8; padding: 8px 14px; border-radius: 10px; }
-  .tab.active { background: #0284c7; color: #fff; }
-  .sliders { display: flex; flex-wrap: wrap; gap: 16px; align-items: center; font-size: 13px; color: #cbd5e1; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
-  .pad { position: relative; background: #1e293b; border: 2px solid #334155; border-radius: 16px; padding: 14px 12px; min-height: 98px; text-align: left; display: flex; flex-direction: column; justify-content: space-between; overflow: hidden; }
-  .pad .accent { position: absolute; top: 0; left: 0; right: 0; height: 5px; }
-  .pad .ptitle { font-size: 15px; font-weight: 800; color: #f8fafc; margin-top: 4px; }
-  .pad .psub { font-size: 12px; color: #94a3b8; margin-top: 4px; }
-  .pad.playing { border-color: #22c55e; box-shadow: 0 0 18px rgba(34,197,94,.35); }
-  .empty { color: #94a3b8; padding: 30px; text-align: center; background: #1e293b; border-radius: 14px; }
+  button.inv { background: var(--inv-bg); color: var(--inv-ink); border-color: var(--inv-bg); }
+  .bar { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; justify-content: space-between; background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 10px 14px; margin-bottom: 14px; font-size: 13px; color: var(--ink); }
+  .section-title { font-size: 11px; font-weight: 800; letter-spacing: 0.08em; color: var(--muted); border-bottom: 1px solid var(--border); padding-bottom: 5px; margin: 16px 0 10px; text-transform: uppercase; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+  .pad { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 12px 11px; min-height: 82px; text-align: left; display: flex; flex-direction: column; justify-content: space-between; color: var(--ink); }
+  .pad .ptitle { font-size: 14px; font-weight: 800; color: var(--ink); }
+  .pad .psub { font-size: 11px; color: var(--muted); margin-top: 4px; }
+  .pad .pdur { font-size: 10px; color: var(--muted); margin-top: 6px; }
+  .pad.playing { background: var(--inv-bg); border-color: var(--inv-bg); }
+  .pad.playing .ptitle, .pad.playing .psub, .pad.playing .pdur { color: var(--inv-ink); }
 </style>
 </head>
 <body>
@@ -838,38 +851,32 @@ WEB_DECK_HTML = """<!DOCTYPE html>
       <span id="statusPill" class="pill">Đang tải...</span>
     </div>
     <div class="controls">
-      <button class="stop" onclick="stopAll()">⏹ DỪNG TẤT CẢ SFX</button>
-      <label style="background:#334155;padding:9px 14px;border-radius:10px;font-weight:700;font-size:13px;cursor:pointer;">
-        ➕ Upload MP3/WAV
+      <button class="inv" onclick="stopAll()">STOP ALL SFX</button>
+      <button onclick="toggleTheme()">◐ Đen / Trắng</button>
+      <label class="upload-btn">
+        + Upload MP3/WAV
         <input id="uploadInput" type="file" accept=".wav,.mp3,.ogg,.m4a,.flac" style="display:none" onchange="uploadFile(this)" />
       </label>
-      <button onclick="reloadSounds()">🔄 Tải lại</button>
+      <button onclick="reloadSounds()">↻ Tải lại</button>
     </div>
   </div>
 
   <div class="bar">
-    <div class="tabs">
-      <button class="tab active" data-cat="valorant" onclick="setCat('valorant', this)">💥 Valorant Ults</button>
-      <button class="tab" data-cat="memes" onclick="setCat('memes', this)">😂 Meme Hài</button>
-      <button class="tab" data-cat="custom" onclick="setCat('custom', this)">📁 Custom</button>
-    </div>
-    <div class="sliders">
-      <label>Âm lượng SFX (Mic): <input id="sfxVol" type="range" min="0" max="150" value="85" oninput="pushSettings()" /> <span id="sfxVolTxt">85%</span></label>
-      <label><input id="monChk" type="checkbox" checked onchange="pushSettings()" /> Nghe trên tai nghe PC</label>
-    </div>
+    <label>Âm lượng SFX (Mic): <input id="sfxVol" type="range" min="0" max="150" value="85" oninput="pushSettings()" /> <span id="sfxVolTxt">85%</span></label>
+    <label><input id="monChk" type="checkbox" checked onchange="pushSettings()" /> Nghe trên tai nghe PC</label>
   </div>
 
-  <div id="grid" class="grid"></div>
+  <div id="sections"></div>
 </div>
 <script>
-let currentCat = 'valorant';
 let stateData = null;
+if (localStorage.getItem('pm_light') === '1') {
+  document.body.classList.add('light');
+}
 
-function setCat(cat, btn) {
-  currentCat = cat;
-  document.querySelectorAll('.tab').forEach(b => b.classList.remove('active'));
-  btn.classList.add('active');
-  renderGrid();
+function toggleTheme() {
+  const isLight = document.body.classList.toggle('light');
+  localStorage.setItem('pm_light', isLight ? '1' : '0');
 }
 
 async function fetchState() {
@@ -878,41 +885,53 @@ async function fetchState() {
     stateData = await r.json();
     const pill = document.getElementById('statusPill');
     if (stateData.streaming) {
-      pill.textContent = stateData.muted ? 'MIC ĐANG TẮT TIẾNG' : 'MIC ĐANG THU LIVE';
-      pill.className = 'pill ' + (stateData.muted ? 'muted' : 'live');
+      pill.textContent = stateData.muted ? 'MIC MUTED' : 'LIVE 48KHZ';
+      pill.className = 'pill live';
     } else if ((stateData.connected_devices || []).length > 0) {
-      pill.textContent = 'ĐÃ CẮM ' + stateData.connected_devices[0].model + ' (SFX SẴN SÀNG)';
+      pill.textContent = stateData.connected_devices[0].model + ' CONNECTED';
       pill.className = 'pill';
     } else {
-      pill.textContent = 'SFX SẴN SÀNG (CHỜ ĐIỆN THOẠI)';
+      pill.textContent = 'READY';
       pill.className = 'pill';
     }
     const volPct = Math.round((stateData.sfx_volume || 0.85) * 100);
     document.getElementById('sfxVol').value = volPct;
     document.getElementById('sfxVolTxt').textContent = volPct + '%';
     document.getElementById('monChk').checked = !!stateData.monitor_sfx;
-    renderGrid();
+    renderSections();
   } catch (e) {}
 }
 
-function renderGrid() {
+function renderSections() {
   if (!stateData) return;
-  const grid = document.getElementById('grid');
+  const host = document.getElementById('sections');
   const playing = new Set(stateData.playing_ids || []);
-  const pads = (stateData.pads || []).filter(p => p.category === currentCat);
-  if (pads.length === 0) {
-    grid.innerHTML = '<div class="empty" style="grid-column:1/-1">Chưa có âm thanh trong mục này. Hãy bấm "Upload MP3/WAV" ở góc trên để thêm!</div>';
-    return;
-  }
-  grid.innerHTML = '';
-  for (const p of pads) {
-    const btn = document.createElement('button');
-    btn.className = 'pad' + (playing.has(p.id) ? ' playing' : '');
-    btn.innerHTML = `<div class="accent" style="background:${p.color}"></div>
-      <div><div class="ptitle">${p.title}</div><div class="psub">${p.subtitle}</div></div>
-      <div style="font-size:11px;color:#64748b">${(p.duration_ms/1000).toFixed(1)}s</div>`;
-    btn.onclick = () => playPad(p.id);
-    grid.appendChild(btn);
+  const all = stateData.pads || [];
+  const groups = [
+    ['valorant', 'VALORANT ULTS & FAKE SPIKE'],
+    ['memes', 'MEME HÀI'],
+    ['custom', 'CUSTOM']
+  ];
+  host.innerHTML = '';
+  for (const [cat, title] of groups) {
+    const pads = all.filter(p => p.category === cat);
+    if (pads.length === 0) continue;
+    const h = document.createElement('div');
+    h.className = 'section-title';
+    h.textContent = `${title} (${pads.length})`;
+    host.appendChild(h);
+
+    const grid = document.createElement('div');
+    grid.className = 'grid';
+    for (const p of pads) {
+      const btn = document.createElement('button');
+      btn.className = 'pad' + (playing.has(p.id) ? ' playing' : '');
+      btn.innerHTML = `<div><div class="ptitle">${p.title}</div><div class="psub">${p.subtitle}</div></div>
+        <div class="pdur">${(p.duration_ms/1000).toFixed(1)}s</div>`;
+      btn.onclick = () => playPad(p.id);
+      grid.appendChild(btn);
+    }
+    host.appendChild(grid);
   }
 }
 
@@ -949,7 +968,6 @@ async function uploadFile(input) {
   const r = await fetch('/api/upload?name=' + encodeURIComponent(file.name), { method: 'POST', body: buf });
   input.value = '';
   if (r.ok) {
-    document.querySelector('[data-cat="custom"]').click();
     fetchState();
   } else {
     alert('Upload thất bại: ' + await r.text());

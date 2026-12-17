@@ -5,6 +5,7 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Canvas;
@@ -22,6 +23,7 @@ import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.CheckBox;
@@ -50,6 +52,8 @@ import java.util.concurrent.Executors;
 public class MainActivity extends Activity implements MicForegroundService.StateListener {
     private static final int REQ_PERMISSIONS = 2001;
     private static final String CONTROL_BASE_URL = "http://127.0.0.1:27191";
+    private static final String PREFS_NAME = "phonemic_prefs";
+    private static final String PREF_LIGHT_MODE = "light_mode";
 
     private static final List<String> VALORANT_PRIORITY = Arrays.asList(
             "val_raze", "val_jett", "val_sova", "val_spike_defuse", "val_spike_plant", "val_reyna"
@@ -60,7 +64,6 @@ public class MainActivity extends Activity implements MicForegroundService.State
         String title;
         String subtitle;
         String category;
-        String color;
         int durationMs;
     }
 
@@ -68,10 +71,12 @@ public class MainActivity extends Activity implements MicForegroundService.State
     private final List<SoundPad> allPads = new ArrayList<>();
 
     private LinearLayout rootLayout;
+    private LinearLayout topBar;
     private TextView statusPill;
     private Button topMicBtn;
     private Button topMuteBtn;
     private Button stopAllBtn;
+    private Button themeBtn;
     private Button settingsBtn;
     private Button refreshBtn;
     private VuMeterView vuMeter;
@@ -80,6 +85,7 @@ public class MainActivity extends Activity implements MicForegroundService.State
     private LinearLayout deckGridContainer;
     private TextView deckStatusMsg;
 
+    private boolean lightMode = false;
     private boolean pendingAutoStart = false;
     private MicForegroundService.State lastState = MicForegroundService.State.STOPPED;
     private float serverSfxVolume = 0.85f;
@@ -91,7 +97,11 @@ public class MainActivity extends Activity implements MicForegroundService.State
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        lightMode = prefs.getBoolean(PREF_LIGHT_MODE, false);
+
         buildUi();
+        applyTheme();
         handleIntent(getIntent());
         fetchControlState(false);
     }
@@ -128,10 +138,20 @@ public class MainActivity extends Activity implements MicForegroundService.State
         super.onDestroy();
     }
 
+    // Monochrome palette helpers
+    private String cBg() { return lightMode ? "#FFFFFF" : "#000000"; }
+    private String cCard() { return lightMode ? "#F8F8F8" : "#0D0D0D"; }
+    private String cBorder() { return lightMode ? "#C8C8C8" : "#3A3A3A"; }
+    private String cInk() { return lightMode ? "#000000" : "#FFFFFF"; }
+    private String cMuted() { return lightMode ? "#555555" : "#9A9A9A"; }
+    private String cInvBg() { return lightMode ? "#000000" : "#FFFFFF"; }
+    private String cInvInk() { return lightMode ? "#FFFFFF" : "#000000"; }
+    private String cVuOff() { return lightMode ? "#E5E5E5" : "#222222"; }
+    private String cVuOn() { return lightMode ? "#000000" : "#FFFFFF"; }
+
     private void buildUi() {
         rootLayout = new LinearLayout(this);
         rootLayout.setOrientation(LinearLayout.VERTICAL);
-        rootLayout.setBackgroundColor(Color.parseColor("#0F172A"));
         rootLayout.setPadding(dp(10), dp(10), dp(10), dp(8));
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -148,25 +168,22 @@ public class MainActivity extends Activity implements MicForegroundService.State
         }
 
         // --- Compact Single-Row Top Bar ---
-        LinearLayout topBar = new LinearLayout(this);
+        topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
-        topBar.setPadding(dp(10), dp(8), dp(10), dp(8));
-        topBar.setBackground(roundedRect("#1E293B", 14));
+        topBar.setPadding(dp(8), dp(7), dp(8), dp(7));
 
         statusPill = new TextView(this);
         statusPill.setText("OFF");
-        statusPill.setTextColor(Color.WHITE);
         statusPill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
         statusPill.setTypeface(Typeface.DEFAULT_BOLD);
-        statusPill.setPadding(dp(9), dp(5), dp(9), dp(5));
-        statusPill.setBackground(roundedRect("#334155", 10));
+        statusPill.setPadding(dp(8), dp(5), dp(8), dp(5));
         LinearLayout.LayoutParams pillLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        pillLp.rightMargin = dp(6);
+        pillLp.rightMargin = dp(5);
         topBar.addView(statusPill, pillLp);
 
-        topMicBtn = createCompactBtn("🎙️ BẬT", "#0284C7");
+        topMicBtn = createCompactBtn("BẬT");
         topMicBtn.setOnClickListener(v -> {
             v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
             if (MicForegroundService.isRunning()) {
@@ -176,39 +193,56 @@ public class MainActivity extends Activity implements MicForegroundService.State
             }
         });
         LinearLayout.LayoutParams micLp = new LinearLayout.LayoutParams(0, dp(34), 1f);
-        micLp.rightMargin = dp(5);
+        micLp.rightMargin = dp(4);
         topBar.addView(topMicBtn, micLp);
 
-        topMuteBtn = createCompactBtn("🔊", "#334155");
+        topMuteBtn = createCompactBtn("MUTE");
         topMuteBtn.setOnClickListener(v -> {
             v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
             sendServiceAction(MicForegroundService.ACTION_TOGGLE_MUTE);
         });
-        LinearLayout.LayoutParams muteLp = new LinearLayout.LayoutParams(dp(42), dp(34));
-        muteLp.rightMargin = dp(5);
+        LinearLayout.LayoutParams muteLp = new LinearLayout.LayoutParams(dp(50), dp(34));
+        muteLp.rightMargin = dp(4);
         topBar.addView(topMuteBtn, muteLp);
 
-        stopAllBtn = createCompactBtn("⏹ STOP", "#DC2626");
+        stopAllBtn = createCompactBtn("STOP");
         stopAllBtn.setOnClickListener(v -> {
             v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
             postStopAll();
         });
-        LinearLayout.LayoutParams stopLp = new LinearLayout.LayoutParams(0, dp(34), 1f);
-        stopLp.rightMargin = dp(5);
+        LinearLayout.LayoutParams stopLp = new LinearLayout.LayoutParams(dp(52), dp(34));
+        stopLp.rightMargin = dp(4);
         topBar.addView(stopAllBtn, stopLp);
 
-        settingsBtn = createCompactBtn("⚙️", "#334155");
+        themeBtn = createCompactBtn("◐");
+        themeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        themeBtn.setOnClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+            lightMode = !lightMode;
+            getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                    .edit()
+                    .putBoolean(PREF_LIGHT_MODE, lightMode)
+                    .apply();
+            applyTheme();
+        });
+        LinearLayout.LayoutParams thLp = new LinearLayout.LayoutParams(dp(36), dp(34));
+        thLp.rightMargin = dp(4);
+        topBar.addView(themeBtn, thLp);
+
+        settingsBtn = createCompactBtn("⚙");
+        settingsBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         settingsBtn.setOnClickListener(v -> showSettingsDialog());
-        LinearLayout.LayoutParams setLp = new LinearLayout.LayoutParams(dp(40), dp(34));
-        setLp.rightMargin = dp(5);
+        LinearLayout.LayoutParams setLp = new LinearLayout.LayoutParams(dp(36), dp(34));
+        setLp.rightMargin = dp(4);
         topBar.addView(settingsBtn, setLp);
 
-        refreshBtn = createCompactBtn("🔄", "#334155");
+        refreshBtn = createCompactBtn("↻");
+        refreshBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         refreshBtn.setOnClickListener(v -> {
             v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
             fetchControlState(true);
         });
-        LinearLayout.LayoutParams refLp = new LinearLayout.LayoutParams(dp(40), dp(34));
+        LinearLayout.LayoutParams refLp = new LinearLayout.LayoutParams(dp(36), dp(34));
         topBar.addView(refreshBtn, refLp);
 
         rootLayout.addView(topBar, new LinearLayout.LayoutParams(
@@ -217,7 +251,7 @@ public class MainActivity extends Activity implements MicForegroundService.State
         // --- Thin Live VU Meter ---
         vuMeter = new VuMeterView(this);
         LinearLayout.LayoutParams vuLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(8));
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(7));
         vuLp.topMargin = dp(6);
         vuLp.bottomMargin = dp(8);
         rootLayout.addView(vuMeter, vuLp);
@@ -230,7 +264,6 @@ public class MainActivity extends Activity implements MicForegroundService.State
 
         deckStatusMsg = new TextView(this);
         deckStatusMsg.setText("Đang tải Stream Deck từ Laptop...");
-        deckStatusMsg.setTextColor(Color.parseColor("#94A3B8"));
         deckStatusMsg.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         deckStatusMsg.setGravity(Gravity.CENTER);
         deckStatusMsg.setPadding(dp(8), dp(24), dp(8), dp(12));
@@ -247,25 +280,117 @@ public class MainActivity extends Activity implements MicForegroundService.State
         setContentView(rootLayout);
     }
 
-    private Button createCompactBtn(String text, String hexBg) {
+    private void applyTheme() {
+        int bgColor = Color.parseColor(cBg());
+        rootLayout.setBackgroundColor(bgColor);
+        getWindow().setStatusBarColor(bgColor);
+        getWindow().setNavigationBarColor(bgColor);
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            WindowInsetsController ic = getWindow().getInsetsController();
+            if (ic != null) {
+                int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                        | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                ic.setSystemBarsAppearance(lightMode ? mask : 0, mask);
+            }
+        }
+
+        topBar.setBackground(monoBox(cCard(), cBorder(), 12, 1));
+        deckStatusMsg.setTextColor(Color.parseColor(cMuted()));
+        vuMeter.setColors(cBg(), cVuOff(), cVuOn());
+
+        styleMonoButton(stopAllBtn, true);
+        styleMonoButton(themeBtn, false);
+        styleMonoButton(settingsBtn, false);
+        styleMonoButton(refreshBtn, false);
+
+        renderTopBarMicState(lastState);
+        renderSingleScreenDeck();
+    }
+
+    private void styleMonoButton(Button b, boolean inverted) {
+        b.setBackground(monoBox(inverted ? cInvBg() : cCard(), cBorder(), 8, 1));
+        b.setTextColor(Color.parseColor(inverted ? cInvInk() : cInk()));
+    }
+
+    private Button createCompactBtn(String text) {
         Button b = new Button(this);
         b.setText(text);
-        b.setTextColor(Color.WHITE);
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
         b.setTypeface(Typeface.DEFAULT_BOLD);
         b.setAllCaps(false);
-        b.setPadding(dp(6), dp(2), dp(6), dp(2));
+        b.setPadding(dp(4), dp(2), dp(4), dp(2));
         b.setMinWidth(0);
         b.setMinimumWidth(0);
-        b.setBackground(roundedRect(hexBg, 10));
         return b;
+    }
+
+    private void renderTopBarMicState(MicForegroundService.State state) {
+        switch (state) {
+            case STREAMING:
+                statusPill.setText("LIVE");
+                statusPill.setBackground(monoBox(cInvBg(), cInvBg(), 8, 1));
+                statusPill.setTextColor(Color.parseColor(cInvInk()));
+                topMicBtn.setText("DỪNG");
+                styleMonoButton(topMicBtn, true);
+                topMuteBtn.setEnabled(true);
+                topMuteBtn.setAlpha(1f);
+                topMuteBtn.setText("MUTE");
+                styleMonoButton(topMuteBtn, false);
+                break;
+            case MUTED:
+                statusPill.setText("MUTED");
+                statusPill.setBackground(monoBox(cInvBg(), cInvBg(), 8, 1));
+                statusPill.setTextColor(Color.parseColor(cInvInk()));
+                topMicBtn.setText("DỪNG");
+                styleMonoButton(topMicBtn, true);
+                topMuteBtn.setEnabled(true);
+                topMuteBtn.setAlpha(1f);
+                topMuteBtn.setText("UNMUTE");
+                styleMonoButton(topMuteBtn, true);
+                break;
+            case WAITING_PC:
+                statusPill.setText("CHỜ PC");
+                statusPill.setBackground(monoBox(cCard(), cBorder(), 8, 1));
+                statusPill.setTextColor(Color.parseColor(cInk()));
+                topMicBtn.setText("DỪNG");
+                styleMonoButton(topMicBtn, false);
+                topMuteBtn.setEnabled(true);
+                topMuteBtn.setAlpha(0.75f);
+                topMuteBtn.setText("MUTE");
+                styleMonoButton(topMuteBtn, false);
+                break;
+            case ERROR:
+                statusPill.setText("LỖI");
+                statusPill.setBackground(monoBox(cInvBg(), cInvBg(), 8, 1));
+                statusPill.setTextColor(Color.parseColor(cInvInk()));
+                topMicBtn.setText("THỬ LẠI");
+                styleMonoButton(topMicBtn, false);
+                topMuteBtn.setEnabled(false);
+                topMuteBtn.setAlpha(0.35f);
+                styleMonoButton(topMuteBtn, false);
+                break;
+            case STOPPED:
+            default:
+                statusPill.setText("OFF");
+                statusPill.setBackground(monoBox(cCard(), cBorder(), 8, 1));
+                statusPill.setTextColor(Color.parseColor(cMuted()));
+                topMicBtn.setText("BẬT");
+                styleMonoButton(topMicBtn, false);
+                topMuteBtn.setEnabled(false);
+                topMuteBtn.setAlpha(0.35f);
+                topMuteBtn.setText("MUTE");
+                styleMonoButton(topMuteBtn, false);
+                vuMeter.setLevel(0f);
+                break;
+        }
     }
 
     private void renderSingleScreenDeck() {
         deckGridContainer.removeAllViews();
         if (allPads.isEmpty()) {
             deckStatusMsg.setVisibility(View.VISIBLE);
-            deckStatusMsg.setText("Chưa kết nối được PhoneMic Deck PC (cổng 27191).\nHãy mở PhoneMic PC trên laptop hoặc bấm 🔄.");
+            deckStatusMsg.setText("Chưa kết nối được PhoneMic Deck PC (cổng 27191).\nHãy mở PhoneMic PC trên laptop hoặc bấm ↻.");
             return;
         }
         deckStatusMsg.setVisibility(View.GONE);
@@ -293,37 +418,39 @@ public class MainActivity extends Activity implements MicForegroundService.State
         }));
 
         if (!valPads.isEmpty()) {
-            addSection("💥 VALORANT ULTS & FAKE SPIKE", "#EA580C", valPads, cols);
+            addSection("VALORANT ULTS & FAKE SPIKE", valPads, cols);
         }
         if (!memePads.isEmpty()) {
-            addSection("😂 MEME HÀI", "#E11D48", memePads, cols);
+            addSection("MEME HÀI", memePads, cols);
         }
         if (!customPads.isEmpty()) {
-            addSection("📁 CUSTOM", "#14B8A6", customPads, cols);
+            addSection("CUSTOM", customPads, cols);
         }
     }
 
-    private void addSection(String headerText, String accentHex, List<SoundPad> pads, int cols) {
+    private void addSection(String headerText, List<SoundPad> pads, int cols) {
         LinearLayout headerRow = new LinearLayout(this);
-        headerRow.setOrientation(LinearLayout.HORIZONTAL);
-        headerRow.setGravity(Gravity.CENTER_VERTICAL);
+        headerRow.setOrientation(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams hLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        hLp.topMargin = dp(4);
+        hLp.topMargin = dp(6);
         hLp.bottomMargin = dp(6);
-
-        View dot = new View(this);
-        dot.setBackground(roundedRect(accentHex, 4));
-        LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(dp(4), dp(14));
-        dLp.rightMargin = dp(6);
-        headerRow.addView(dot, dLp);
 
         TextView label = new TextView(this);
         label.setText(headerText + " (" + pads.size() + ")");
-        label.setTextColor(Color.parseColor("#CBD5E1"));
-        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        label.setTextColor(Color.parseColor(cMuted()));
+        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
         label.setTypeface(Typeface.DEFAULT_BOLD);
+        label.setLetterSpacing(0.06f);
         headerRow.addView(label);
+
+        View divider = new View(this);
+        divider.setBackgroundColor(Color.parseColor(cBorder()));
+        LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(1));
+        divLp.topMargin = dp(4);
+        headerRow.addView(divider, divLp);
+
         deckGridContainer.addView(headerRow, hLp);
 
         LinearLayout currentRow = null;
@@ -337,7 +464,7 @@ public class MainActivity extends Activity implements MicForegroundService.State
                 deckGridContainer.addView(currentRow, rLp);
             }
             View padView = createPadView(pads.get(i));
-            LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(0, dp(74), 1f);
+            LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(0, dp(68), 1f);
             if (i % cols != cols - 1) {
                 pLp.rightMargin = dp(6);
             }
@@ -349,7 +476,7 @@ public class MainActivity extends Activity implements MicForegroundService.State
             if (rem != 0) {
                 for (int k = rem; k < cols; k++) {
                     View spacer = new View(this);
-                    LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(0, dp(74), 1f);
+                    LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(0, dp(68), 1f);
                     if (k != cols - 1) sLp.rightMargin = dp(6);
                     currentRow.addView(spacer, sLp);
                 }
@@ -360,20 +487,14 @@ public class MainActivity extends Activity implements MicForegroundService.State
     private View createPadView(final SoundPad pad) {
         final LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(8), dp(7), dp(8), dp(6));
-        box.setBackground(padBg("#1E293B", pad.color));
+        box.setPadding(dp(9), dp(8), dp(9), dp(7));
+        box.setBackground(monoBox(cCard(), cBorder(), 10, 1));
         box.setClickable(true);
         box.setFocusable(true);
 
-        View bar = new View(this);
-        bar.setBackground(roundedRect(pad.color, 3));
-        LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(dp(22), dp(3));
-        barLp.bottomMargin = dp(5);
-        box.addView(bar, barLp);
-
-        TextView tTitle = new TextView(this);
+        final TextView tTitle = new TextView(this);
         tTitle.setText(pad.title);
-        tTitle.setTextColor(Color.WHITE);
+        tTitle.setTextColor(Color.parseColor(cInk()));
         tTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         tTitle.setTypeface(Typeface.DEFAULT_BOLD);
         tTitle.setMaxLines(2);
@@ -382,9 +503,9 @@ public class MainActivity extends Activity implements MicForegroundService.State
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
         box.addView(tTitle, ttLp);
 
-        TextView tSub = new TextView(this);
+        final TextView tSub = new TextView(this);
         tSub.setText(pad.subtitle);
-        tSub.setTextColor(Color.parseColor("#94A3B8"));
+        tSub.setTextColor(Color.parseColor(cMuted()));
         tSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f);
         tSub.setMaxLines(1);
         tSub.setEllipsize(TextUtils.TruncateAt.END);
@@ -392,8 +513,14 @@ public class MainActivity extends Activity implements MicForegroundService.State
 
         box.setOnClickListener(v -> {
             v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
-            box.setBackground(padBg("#334155", "#22C55E"));
-            box.postDelayed(() -> box.setBackground(padBg("#1E293B", pad.color)), 220);
+            box.setBackground(monoBox(cInvBg(), cInvBg(), 10, 1));
+            tTitle.setTextColor(Color.parseColor(cInvInk()));
+            tSub.setTextColor(Color.parseColor(cInvInk()));
+            box.postDelayed(() -> {
+                box.setBackground(monoBox(cCard(), cBorder(), 10, 1));
+                tTitle.setTextColor(Color.parseColor(cInk()));
+                tSub.setTextColor(Color.parseColor(cMuted()));
+            }, 180);
             playPadOnPc(pad.id);
         });
         return box;
@@ -402,12 +529,12 @@ public class MainActivity extends Activity implements MicForegroundService.State
     private void showSettingsDialog() {
         LinearLayout wrap = new LinearLayout(this);
         wrap.setOrientation(LinearLayout.VERTICAL);
-        wrap.setBackgroundColor(Color.parseColor("#0F172A"));
+        wrap.setBackgroundColor(Color.parseColor(cBg()));
         wrap.setPadding(dp(18), dp(16), dp(18), dp(12));
 
         TextView title = new TextView(this);
         title.setText("Cài đặt Mic & Âm lượng SFX");
-        title.setTextColor(Color.WHITE);
+        title.setTextColor(Color.parseColor(cInk()));
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(
@@ -417,7 +544,7 @@ public class MainActivity extends Activity implements MicForegroundService.State
 
         TextView modeLbl = new TextView(this);
         modeLbl.setText("Chế độ micro");
-        modeLbl.setTextColor(Color.parseColor("#94A3B8"));
+        modeLbl.setTextColor(Color.parseColor(cMuted()));
         modeLbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         wrap.addView(modeLbl);
 
@@ -428,13 +555,13 @@ public class MainActivity extends Activity implements MicForegroundService.State
         mrLp.topMargin = dp(6);
         mrLp.bottomMargin = dp(14);
 
-        final Button bVoice = createCompactBtn("Đàm thoại", "#334155");
-        final Button bStd = createCompactBtn("Tiêu chuẩn", "#334155");
-        final Button bRaw = createCompactBtn("Raw", "#334155");
+        final Button bVoice = createCompactBtn("Đàm thoại");
+        final Button bStd = createCompactBtn("Tiêu chuẩn");
+        final Button bRaw = createCompactBtn("Raw");
         Runnable syncModeBtns = () -> {
-            bVoice.setBackground(roundedRect(MicForegroundService.MODE_VOICE.equals(currentMicMode) ? "#0284C7" : "#334155", 10));
-            bStd.setBackground(roundedRect(MicForegroundService.MODE_STANDARD.equals(currentMicMode) ? "#0284C7" : "#334155", 10));
-            bRaw.setBackground(roundedRect(MicForegroundService.MODE_RAW.equals(currentMicMode) ? "#0284C7" : "#334155", 10));
+            styleMonoButton(bVoice, MicForegroundService.MODE_VOICE.equals(currentMicMode));
+            styleMonoButton(bStd, MicForegroundService.MODE_STANDARD.equals(currentMicMode));
+            styleMonoButton(bRaw, MicForegroundService.MODE_RAW.equals(currentMicMode));
         };
         syncModeBtns.run();
 
@@ -464,7 +591,7 @@ public class MainActivity extends Activity implements MicForegroundService.State
 
         final TextView gainLbl = new TextView(this);
         gainLbl.setText(String.format("Độ khuếch đại Mic (Gain): %d%% (%.1fx)", Math.round(currentMicGain * 100), currentMicGain));
-        gainLbl.setTextColor(Color.parseColor("#E2E8F0"));
+        gainLbl.setTextColor(Color.parseColor(cInk()));
         gainLbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         wrap.addView(gainLbl);
 
@@ -495,7 +622,7 @@ public class MainActivity extends Activity implements MicForegroundService.State
         final TextView sfxLbl = new TextView(this);
         int initSfxPct = Math.round(serverSfxVolume * 100f);
         sfxLbl.setText("Âm lượng Meme / Ult (vào Mic): " + initSfxPct + "%");
-        sfxLbl.setTextColor(Color.parseColor("#E2E8F0"));
+        sfxLbl.setTextColor(Color.parseColor(cInk()));
         sfxLbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         wrap.addView(sfxLbl);
 
@@ -510,7 +637,7 @@ public class MainActivity extends Activity implements MicForegroundService.State
 
         final CheckBox monChk = new CheckBox(this);
         monChk.setText("Nghe Meme / Ult trên tai nghe PC");
-        monChk.setTextColor(Color.parseColor("#E2E8F0"));
+        monChk.setTextColor(Color.parseColor(cInk()));
         monChk.setChecked(serverMonitorSfx);
         wrap.addView(monChk);
 
@@ -554,7 +681,6 @@ public class MainActivity extends Activity implements MicForegroundService.State
                         p.title = item.optString("title", p.id);
                         p.subtitle = item.optString("subtitle", "");
                         p.category = item.optString("category", "memes");
-                        p.color = item.optString("color", "#0EA5E9");
                         p.durationMs = item.optInt("duration_ms", 1000);
                         parsed.add(p);
                     }
@@ -711,7 +837,8 @@ public class MainActivity extends Activity implements MicForegroundService.State
             } else {
                 pendingAutoStart = false;
                 statusPill.setText("NO MIC");
-                statusPill.setBackground(roundedRect("#DC2626", 10));
+                statusPill.setBackground(monoBox(cInvBg(), cInvBg(), 8, 1));
+                statusPill.setTextColor(Color.parseColor(cInvInk()));
             }
         }
     }
@@ -734,73 +861,15 @@ public class MainActivity extends Activity implements MicForegroundService.State
 
         runOnUiThread(() -> {
             vuMeter.setLevel(rmsLevel);
-            switch (state) {
-                case STREAMING:
-                    statusPill.setText("LIVE");
-                    statusPill.setBackground(roundedRect("#16A34A", 10));
-                    topMicBtn.setText("🎙️ DỪNG");
-                    topMicBtn.setBackground(roundedRect("#DC2626", 10));
-                    topMuteBtn.setEnabled(true);
-                    topMuteBtn.setAlpha(1f);
-                    topMuteBtn.setText("🔊");
-                    topMuteBtn.setBackground(roundedRect("#334155", 10));
-                    break;
-                case MUTED:
-                    statusPill.setText("MUTED");
-                    statusPill.setBackground(roundedRect("#D97706", 10));
-                    topMicBtn.setText("🎙️ DỪNG");
-                    topMicBtn.setBackground(roundedRect("#DC2626", 10));
-                    topMuteBtn.setEnabled(true);
-                    topMuteBtn.setAlpha(1f);
-                    topMuteBtn.setText("🔇");
-                    topMuteBtn.setBackground(roundedRect("#D97706", 10));
-                    break;
-                case WAITING_PC:
-                    statusPill.setText("CHỜ PC");
-                    statusPill.setBackground(roundedRect("#D97706", 10));
-                    topMicBtn.setText("🎙️ DỪNG");
-                    topMicBtn.setBackground(roundedRect("#B45309", 10));
-                    topMuteBtn.setEnabled(true);
-                    topMuteBtn.setAlpha(0.8f);
-                    break;
-                case ERROR:
-                    statusPill.setText("LỖI");
-                    statusPill.setBackground(roundedRect("#DC2626", 10));
-                    topMicBtn.setText("THỬ LẠI");
-                    topMicBtn.setBackground(roundedRect("#DC2626", 10));
-                    topMuteBtn.setEnabled(false);
-                    topMuteBtn.setAlpha(0.4f);
-                    break;
-                case STOPPED:
-                default:
-                    statusPill.setText("OFF");
-                    statusPill.setBackground(roundedRect("#334155", 10));
-                    topMicBtn.setText("🎙️ BẬT");
-                    topMicBtn.setBackground(roundedRect("#0284C7", 10));
-                    topMuteBtn.setEnabled(false);
-                    topMuteBtn.setAlpha(0.4f);
-                    topMuteBtn.setText("🔊");
-                    topMuteBtn.setBackground(roundedRect("#334155", 10));
-                    vuMeter.setLevel(0f);
-                    break;
-            }
+            renderTopBarMicState(state);
         });
     }
 
-    private GradientDrawable roundedRect(String hexColor, int radiusDp) {
-        GradientDrawable d = new GradientDrawable();
-        d.setColor(Color.parseColor(hexColor));
-        d.setCornerRadius(dp(radiusDp));
-        return d;
-    }
-
-    private GradientDrawable padBg(String fillHex, String strokeHex) {
+    private GradientDrawable monoBox(String fillHex, String strokeHex, int radiusDp, int strokeDp) {
         GradientDrawable d = new GradientDrawable();
         d.setColor(Color.parseColor(fillHex));
-        d.setCornerRadius(dp(12));
-        try {
-            d.setStroke(dp(1), Color.parseColor(strokeHex));
-        } catch (Exception ignored) {}
+        d.setCornerRadius(dp(radiusDp));
+        d.setStroke(dp(strokeDp), Color.parseColor(strokeHex));
         return d;
     }
 
@@ -814,10 +883,19 @@ public class MainActivity extends Activity implements MicForegroundService.State
         private final Paint segPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF rect = new RectF();
         private float level = 0f;
+        private int offColor = Color.parseColor("#222222");
+        private int onColor = Color.parseColor("#FFFFFF");
 
         VuMeterView(Context ctx) {
             super(ctx);
-            bgPaint.setColor(Color.parseColor("#1E293B"));
+            bgPaint.setColor(Color.parseColor("#000000"));
+        }
+
+        void setColors(String bgHex, String offHex, String onHex) {
+            bgPaint.setColor(Color.parseColor(bgHex));
+            offColor = Color.parseColor(offHex);
+            onColor = Color.parseColor(onHex);
+            invalidate();
         }
 
         void setLevel(float newLevel) {
@@ -840,14 +918,8 @@ public class MainActivity extends Activity implements MicForegroundService.State
 
             for (int i = 0; i < segments; i++) {
                 float left = gap + i * (segW + gap);
-                rect.set(left, 1.5f, left + segW, h - 1.5f);
-                if (i < active) {
-                    if (i < 16) segPaint.setColor(Color.parseColor("#22C55E"));
-                    else if (i < 21) segPaint.setColor(Color.parseColor("#F59E0B"));
-                    else segPaint.setColor(Color.parseColor("#EF4444"));
-                } else {
-                    segPaint.setColor(Color.parseColor("#334155"));
-                }
+                rect.set(left, 1f, left + segW, h - 1f);
+                segPaint.setColor(i < active ? onColor : offColor);
                 canvas.drawRoundRect(rect, 3f, 3f, segPaint);
             }
         }
