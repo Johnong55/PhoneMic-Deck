@@ -70,12 +70,14 @@ public class MainActivity extends Activity implements MicForegroundService.State
     private static class VoicePreset {
         String id;
         String label;
+        float pitchHz;
         float pitch;
         float formant;
 
-        VoicePreset(String id, String label, float pitch, float formant) {
+        VoicePreset(String id, String label, float pitchHz, float pitch, float formant) {
             this.id = id;
             this.label = label;
+            this.pitchHz = pitchHz;
             this.pitch = pitch;
             this.formant = formant;
         }
@@ -84,12 +86,12 @@ public class MainActivity extends Activity implements MicForegroundService.State
     private final ExecutorService netExec = Executors.newSingleThreadExecutor();
     private final List<SoundPad> allPads = new ArrayList<>();
     private final List<VoicePreset> voicePresets = new ArrayList<>(Arrays.asList(
-            new VoicePreset("off", "Giọng Gốc", 0f, 1.0f),
-            new VoicePreset("anime", "Anime Cute", 7.5f, 1.28f),
-            new VoicePreset("female", "Nữ Tự Nhiên", 5.5f, 1.19f),
-            new VoicePreset("oneesan", "Chị Gái", 4.0f, 1.14f),
-            new VoicePreset("chibi", "Loli / Chibi", 9.5f, 1.35f),
-            new VoicePreset("deep", "Quỷ Trầm", -5.0f, 0.84f)
+            new VoicePreset("off", "Giọng Gốc", 0f, 0f, 1.0f),
+            new VoicePreset("banhbeo", "Gái Bánh Bèo", 250f, 0f, 1.27f),
+            new VoicePreset("vn_girl", "Gái VN Tự Nhiên", 228f, 0f, 1.22f),
+            new VoicePreset("anime", "Anime Cute", 278f, 0f, 1.33f),
+            new VoicePreset("chibi", "Loli / Chibi", 315f, 0f, 1.40f),
+            new VoicePreset("deep", "Quỷ Trầm", 78f, 0f, 0.82f)
     ));
 
     private LinearLayout rootLayout;
@@ -353,9 +355,9 @@ public class MainActivity extends Activity implements MicForegroundService.State
 
     private String shortVoiceTag() {
         if ("off".equals(activeVoicePreset)) return "";
+        if ("banhbeo".equals(activeVoicePreset)) return " • BÁNH BÈO";
+        if ("vn_girl".equals(activeVoicePreset)) return " • GÁI VN";
         if ("anime".equals(activeVoicePreset)) return " • ANIME";
-        if ("female".equals(activeVoicePreset)) return " • NỮ";
-        if ("oneesan".equals(activeVoicePreset)) return " • CHỊ";
         if ("chibi".equals(activeVoicePreset)) return " • CHIBI";
         if ("deep".equals(activeVoicePreset)) return " • DEEP";
         return " • VC";
@@ -487,7 +489,7 @@ public class MainActivity extends Activity implements MicForegroundService.State
             if ("off".equals(vp.id)) {
                 tSub.setText("Bypass");
             } else {
-                tSub.setText(String.format("%s%.1f | %.2fx", vp.pitch > 0 ? "+" : "", vp.pitch, vp.formant));
+                tSub.setText(String.format("%dHz | %.2fx", Math.round(vp.pitchHz), vp.formant));
             }
             tSub.setTextColor(Color.parseColor(isActive ? cInvInk() : cMuted()));
             tSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f);
@@ -885,6 +887,7 @@ public class MainActivity extends Activity implements MicForegroundService.State
                         parsedVp.add(new VoicePreset(
                                 item.optString("id", "off"),
                                 item.optString("label", ""),
+                                (float) item.optDouble("pitch_hz", 0.0),
                                 (float) item.optDouble("pitch", 0.0),
                                 (float) item.optDouble("formant", 1.0)
                         ));

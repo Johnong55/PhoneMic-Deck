@@ -509,10 +509,10 @@ class AudioOutputEngine:
         )
         self._lock = threading.Lock()
         self._sfx_lock = threading.Lock()
-        self._queue = collections.deque(maxlen=6)
+        self._queue = collections.deque(maxlen=20)
         self._residual = np.empty(0, dtype=np.float32)
 
-        self._mon_voice_queue = collections.deque(maxlen=6)
+        self._mon_voice_queue = collections.deque(maxlen=20)
         self._mon_voice_residual = np.empty(0, dtype=np.float32)
 
         self._stream = None
@@ -998,7 +998,7 @@ function renderVoicePresets() {
     const btn = document.createElement('button');
     btn.className = 'pad' + (active === vp.id ? ' playing' : '');
     btn.style.minHeight = '64px';
-    const sub = vp.id === 'off' ? 'Bypass' : `P:${vp.pitch > 0 ? '+' : ''}${vp.pitch} | F:${Number(vp.formant).toFixed(2)}x`;
+    const sub = vp.id === 'off' ? 'Bypass' : `${Math.round(vp.pitch_hz || 0)}Hz | ${Number(vp.formant).toFixed(2)}x`;
     btn.innerHTML = `<div><div class="ptitle">${vp.label}</div><div class="psub">${sub}</div></div>`;
     btn.onclick = () => selectVoicePreset(vp.id);
     host.appendChild(btn);
@@ -1766,7 +1766,7 @@ def run_self_test():
         urllib.request.urlopen(req_stop, timeout=5).read()
 
         # 1b. Verify Voice Changer API switching
-        for vp in ("anime", "off"):
+        for vp in ("banhbeo", "off"):
             req_v = urllib.request.Request(
                 f"http://127.0.0.1:{controller.control_port}/api/voice",
                 data=json.dumps({"preset": vp}).encode("utf-8"),
@@ -1778,7 +1778,7 @@ def run_self_test():
             if not vres.get("ok") or vres["voice"]["preset"] != vp:
                 print(f"[FAIL] /api/voice preset={vp} that bai: {vres}")
                 return 7
-        print("[INFO] Voice Changer HTTP /api/voice: anime -> off OK.")
+        print("[INFO] Voice Changer HTTP /api/voice: banhbeo -> off OK.")
 
         # 2. Verify ADB + live PCM from connected phone
         adb_path = controller.adb_path

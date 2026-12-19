@@ -15,10 +15,10 @@ Tải trực tiếp bộ cài đặt đã đóng gói tại trang **[GitHub Rele
 ## Tính năng nổi bật
 
 - **Live Mic 48 kHz qua USB ADB:** Thu âm trực tiếp không qua Wi-Fi nên ổn định và độ trễ cực thấp, hỗ trợ 3 chế độ (`Đàm thoại` lọc ồn, `Tiêu chuẩn`, `Raw`) + chỉnh Gain (`0.5x – 3.0x`) + Mute nhanh.
-- **Voice Changer đổi giọng Nam → Nữ / Anime thời gian thực (`pc-app/voice_changer.py`):**
-  - Chạy mượt bằng DSP thuần NumPy/SciPy (trung bình `< 0.5 ms` mỗi khung 10 ms trên CPU, **không cần GPU NVIDIA**, không làm giật game).
-  - Kết hợp dịch cao độ **Phase Vocoder** + bóp **Formant** độc lập (bảo toàn âm gió `s/sh/t` rõ nét) + **High-Pass**, **Brightness EQ** và **Noise Gate**.
-  - 6 preset bấm nhanh ngay trên điện thoại / Web UI / System Tray: `Giọng Gốc`, **`Anime Cute`**, `Nữ Tự Nhiên`, `Chị Gái`, `Loli / Chibi`, `Quỷ Trầm`, kèm thanh kéo chỉnh tay **Pitch** (`-12..+12 st`), **Formant** (`0.75x..1.45x`) và chế độ **Nghe thử giọng đã đổi**.
+- **Voice Changer đổi giọng Nam → Nữ Việt / Bánh Bèo / Anime thời gian thực (`pc-app/voice_changer.py`):**
+  - Sử dụng lõi **Praat TD-PSOLA (`praat-parselmouth` `Change gender`)** kết hợp chuỗi EQ giọng nữ (High-Pass cắt ù trầm, cắt `420 Hz` tiếng cổ nam, boost `2.8 kHz` tươi sáng và `5.2 kHz` hơi mềm mại "bánh bèo").
+  - Xử lý mượt chỉ **`~3–4.5 ms`** mỗi khung `50 ms` trên CPU (`< 9%` 1 nhân Ryzen, **không cần GPU NVIDIA**).
+  - 6 preset bấm nhanh ngay trên điện thoại / Web UI / System Tray: `Giọng Gốc`, **`Gái Bánh Bèo`** (`250Hz | 1.27x`), **`Gái VN Tự Nhiên`** (`228Hz | 1.22x`), `Anime Cute` (`278Hz | 1.33x`), `Loli / Chibi` (`315Hz | 1.40x`), `Quỷ Trầm` (`78Hz | 0.82x`), kèm thanh kéo tinh chỉnh tay **Pitch**, **Formant** và **Nghe thử giọng đã đổi**.
 - **Giao diện 1 màn hình đơn sắc đen–trắng (`◐`):** Chuyển tức thì giữa **Giấy đen mực trắng** và **Giấy trắng mực đen**, hỗ trợ xoay ngang thành 5 cột (như Elgato Stream Deck), tự giữ sáng màn hình khi mở app.
 - **Stream Deck trên điện thoại & Web UI (`http://127.0.0.1:27191/`):**
   - **💥 18 âm thanh Valorant (`sounds/valorant`):** Raze (*Fire in the hole!*), Jett (*Watch this!*), Sova (*Nowhere to run!*), Reyna (*The hunt begins!*), Brimstone, Sage, Chamber, Phoenix, Viper, Omen TP, Yoru, Neon, Gekko, Iso, **Fake Spike Defuse**, **Fake Spike Plant**, **ACE**, **Revive Me Jett**.
