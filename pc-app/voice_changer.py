@@ -25,32 +25,32 @@ VOICE_PRESETS = {
     "banhbeo": {
         "id": "banhbeo",
         "label": "Gái Bánh Bèo",
-        "pitch": 8.5,
-        "formant": 1.21,
-        "hp_hz": 175.0,
-        "scoop_db": -1.8,
-        "presence_db": 1.2,
-        "air_db": 1.2,
+        "pitch": 9.5,
+        "formant": 1.24,
+        "hp_hz": 190.0,
+        "scoop_db": -2.8,
+        "presence_db": 1.8,
+        "air_db": 1.6,
     },
     "vn_girl": {
         "id": "vn_girl",
         "label": "Gái VN Tự Nhiên",
-        "pitch": 7.0,
-        "formant": 1.17,
-        "hp_hz": 160.0,
-        "scoop_db": -1.5,
-        "presence_db": 0.8,
-        "air_db": 0.8,
+        "pitch": 8.0,
+        "formant": 1.20,
+        "hp_hz": 175.0,
+        "scoop_db": -2.2,
+        "presence_db": 1.4,
+        "air_db": 1.2,
     },
     "anime": {
         "id": "anime",
         "label": "Anime Cute",
-        "pitch": 10.0,
-        "formant": 1.26,
-        "hp_hz": 190.0,
-        "scoop_db": -2.0,
-        "presence_db": 1.5,
-        "air_db": 1.5,
+        "pitch": 10.8,
+        "formant": 1.28,
+        "hp_hz": 205.0,
+        "scoop_db": -3.0,
+        "presence_db": 2.0,
+        "air_db": 1.8,
     },
     "chibi": {
         "id": "chibi",
@@ -184,13 +184,13 @@ class RealtimeVoiceChanger:
         if self.hp_hz >= 25.0:
             sections.append(butter(2, min(self.hp_hz, 800.0), btype="highpass", fs=self.IN_SR, output="sos"))
         if abs(self.scoop_db) >= 0.05:
-            sections.append(_make_peaking_sos(self.IN_SR, 420.0, self.scoop_db, q=1.2))
+            sections.append(_make_peaking_sos(self.IN_SR, 380.0, self.scoop_db, q=1.1))
         if abs(self.presence_db) >= 0.05:
-            sections.append(_make_peaking_sos(self.IN_SR, 2800.0, self.presence_db, q=1.0))
+            sections.append(_make_peaking_sos(self.IN_SR, 3100.0, self.presence_db, q=1.0))
         if abs(self.air_db) >= 0.05:
-            sections.append(_make_high_shelf_sos(self.IN_SR, 5200.0, self.air_db, q=0.707))
-        # Warm 8.2 kHz anti-buzz low-pass removes digital PSOLA metallic zing
-        sections.append(butter(2, 8200.0, btype="lowpass", fs=self.IN_SR, output="sos"))
+            sections.append(_make_high_shelf_sos(self.IN_SR, 5800.0, self.air_db, q=0.707))
+        # Warm 8.5 kHz anti-buzz low-pass keeps airy softness without metallic zing
+        sections.append(butter(2, 8500.0, btype="lowpass", fs=self.IN_SR, output="sos"))
 
         self._eq_sos = np.vstack(sections)
         self._eq_zi = np.zeros((self._eq_sos.shape[0], 2), dtype=np.float64)
