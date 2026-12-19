@@ -1,6 +1,6 @@
 import threading
 import numpy as np
-from scipy.signal import butter, sosfilt
+from scipy.signal import butter, correlate, sosfilt
 
 try:
     import parselmouth
@@ -31,10 +31,10 @@ VOICE_PRESETS = {
         "pitch": 0.0,
         "formant": 1.27,
         "pitch_range": 1.32,
-        "hp_hz": 195.0,
-        "scoop_db": -3.5,
-        "presence_db": 2.2,
-        "air_db": 4.0,
+        "hp_hz": 185.0,
+        "scoop_db": -3.0,
+        "presence_db": 1.6,
+        "air_db": 2.2,
     },
     "vn_girl": {
         "id": "vn_girl",
@@ -43,10 +43,10 @@ VOICE_PRESETS = {
         "pitch": 0.0,
         "formant": 1.22,
         "pitch_range": 1.18,
-        "hp_hz": 175.0,
-        "scoop_db": -3.0,
-        "presence_db": 1.8,
-        "air_db": 2.5,
+        "hp_hz": 170.0,
+        "scoop_db": -2.5,
+        "presence_db": 1.2,
+        "air_db": 1.5,
     },
     "anime": {
         "id": "anime",
@@ -55,10 +55,10 @@ VOICE_PRESETS = {
         "pitch": 0.0,
         "formant": 1.33,
         "pitch_range": 1.35,
-        "hp_hz": 215.0,
-        "scoop_db": -3.5,
-        "presence_db": 2.4,
-        "air_db": 4.5,
+        "hp_hz": 200.0,
+        "scoop_db": -3.0,
+        "presence_db": 1.8,
+        "air_db": 2.5,
     },
     "chibi": {
         "id": "chibi",
@@ -67,10 +67,10 @@ VOICE_PRESETS = {
         "pitch": 0.0,
         "formant": 1.40,
         "pitch_range": 1.40,
-        "hp_hz": 230.0,
-        "scoop_db": -4.0,
-        "presence_db": 2.5,
-        "air_db": 5.0,
+        "hp_hz": 215.0,
+        "scoop_db": -3.5,
+        "presence_db": 1.8,
+        "air_db": 2.5,
     },
     "deep": {
         "id": "deep",
@@ -139,27 +139,28 @@ def _make_high_shelf_sos(sr: float, fc: float, gain_db: float, q: float = 0.707)
 class RealtimeVoiceChanger:
     """
     Streaming Male -> Vietnamese Female / Bánh Bèo / Anime Voice Changer powered by
-    Praat TD-PSOLA ('Change gender') + female vocal formant & EQ polish:
+    Praat TD-PSOLA ('Change gender') + WSOLA cross-correlation phase alignment:
       - 2x anti-alias decimation (48 kHz -> 24 kHz)
-      - 180 ms sliding window, 50 ms hop, 25 ms raised-cosine crossfade, clean center extraction
-      - Expressive pitch_range scaling for Vietnamese tonal inflection
-      - High-pass (removes chest boom), 420 Hz scoop, 2.8 kHz smile presence, 5.2 kHz airy shelf
-      - Smooth RMS noise gate & soft-knee tanh limiter
+      - 200 ms sliding window, 50 ms hop, 20 ms raised-cosine crossfade
+      - WSOLA phase alignment (±5 ms search) eliminates 20 Hz hop-boundary flutter
+      - Hysteresis RMS noise gate eliminates chattering/buzz between words
+      - Clean female EQ + 9.2 kHz anti-hiss LP + transparent soft-knee limiter (> 0.85)
     """
 
     IN_SR = 48000
     PROC_SR = 24000
-    WIN = 4320      # 180 ms at 24 kHz
-    HOP = 1200      # 50 ms at 24 kHz
-    XFADE = 600     # 25 ms at 24 kHz
-    CENTER_START = 1320  # 55 ms in; clean center = [1320 : 1320 + 1200 + 600] = [55ms .. 130ms]
+    WIN = 4800          # 200 ms at 24 kHz
+    HOP = 1200          # 50 ms at 24 kHz
+    XFADE = 480         # 20 ms at 24 kHz
+    MAX_LAG = 120       # ±5 ms WSOLA alignment search
+    CENTER_START = 1560 # 65 ms into window
 
     def __init__(self, preset: str = "off", pitch: float = None, formant: float = None):
         self._lock = threading.Lock()
 
         self.preset = "off"
         self.base_pitch_hz = 0.0
-        self.pitch = 0.0          # Fine semitone nudge on top of base_pitch_hz
+        self.pitch = 0.0
         self.formant = 1.0
         self.pitch_range = 1.0
         self.hp_hz = 0.0
@@ -184,6 +185,8 @@ class RealtimeVoiceChanger:
         self._prev_tail = np.zeros(self.XFADE, dtype=np.float32)
         self._out_fifo = np.empty(0, dtype=np.float32)
 
+        # Hysteresis noise gate state
+        self._gate_open = False
         self._gate_gain = 0.0
         self._decim_phase = 0
 
@@ -201,13 +204,11 @@ class RealtimeVoiceChanger:
             sections.append(_make_peaking_sos(self.IN_SR, 2800.0, self.presence_db, q=1.0))
         if abs(self.air_db) >= 0.05:
             sections.append(_make_high_shelf_sos(self.IN_SR, 5200.0, self.air_db, q=0.707))
+        # Gentle 9.2 kHz low-pass anti-hiss filter removes high-frequency static/buzz
+        sections.append(butter(2, 9200.0, btype="lowpass", fs=self.IN_SR, output="sos"))
 
-        if sections:
-            self._eq_sos = np.vstack(sections)
-            self._eq_zi = np.zeros((self._eq_sos.shape[0], 2), dtype=np.float64)
-        else:
-            self._eq_sos = None
-            self._eq_zi = None
+        self._eq_sos = np.vstack(sections)
+        self._eq_zi = np.zeros((self._eq_sos.shape[0], 2), dtype=np.float64)
 
     def _reset_dsp_state_locked(self):
         self._in_buf.fill(0.0)
@@ -218,6 +219,7 @@ class RealtimeVoiceChanger:
         self._ups_zi.fill(0.0)
         if self._eq_zi is not None:
             self._eq_zi.fill(0.0)
+        self._gate_open = False
         self._gate_gain = 0.0
         self._decim_phase = 0
 
@@ -260,10 +262,10 @@ class RealtimeVoiceChanger:
             if self.preset == "off" and (pitch is not None or formant is not None):
                 self.base_pitch_hz = 228.0
                 self.pitch_range = 1.2
-                self.hp_hz = 175.0
-                self.scoop_db = -3.0
-                self.presence_db = 1.8
-                self.air_db = 2.5
+                self.hp_hz = 170.0
+                self.scoop_db = -2.5
+                self.presence_db = 1.2
+                self.air_db = 1.5
             if pitch is not None:
                 self.pitch = max(-12.0, min(12.0, float(pitch)))
                 self.preset = "custom"
@@ -284,19 +286,44 @@ class RealtimeVoiceChanger:
             "pitch": round(self.pitch, 2),
             "formant": round(self.formant, 3),
             "pitch_range": round(self.pitch_range, 2),
-            "engine": "praat-tdpsola" if HAS_PRAAT else "bypass",
+            "engine": "praat-tdpsola-wsola" if HAS_PRAAT else "bypass",
         }
 
     def get_state(self) -> dict:
         with self._lock:
             return self.get_state_locked()
 
-    def _process_praat_hop_locked(self, win_24k: np.ndarray, eff_pitch_hz: float, formant_ratio: float, pitch_range: float) -> np.ndarray:
+    def _align_wsola_start(self, vals: np.ndarray) -> int:
+        default_start = self.CENTER_START
         seg_len = self.HOP + self.XFADE
-        # Fast silence skip (avoids boosting background noise into hiss)
+        prev_energy = float(np.dot(self._prev_tail, self._prev_tail))
+        if prev_energy < 1e-6:
+            return default_start
+
+        search_lo = max(0, default_start - self.MAX_LAG)
+        search_hi = min(len(vals) - seg_len, default_start + self.MAX_LAG)
+        if search_hi <= search_lo:
+            return default_start
+
+        # Search window covering [search_lo .. search_hi + XFADE]
+        region = vals[search_lo : search_hi + self.XFADE]
+        corr = correlate(region, self._prev_tail, mode="valid", method="auto")
+        if len(corr) == 0:
+            return default_start
+        best_offset = int(np.argmax(corr))
+        return search_lo + best_offset
+
+    def _process_praat_hop_locked(
+        self, win_24k: np.ndarray, eff_pitch_hz: float, formant_ratio: float, pitch_range: float
+    ) -> np.ndarray:
+        seg_len = self.HOP + self.XFADE
         win_rms = float(np.sqrt(np.mean(win_24k * win_24k)))
-        if win_rms < 0.004 or not HAS_PRAAT:
-            seg = np.zeros(seg_len, dtype=np.float32) if HAS_PRAAT else win_24k[self.CENTER_START : self.CENTER_START + seg_len].copy()
+        if win_rms < 0.0015 or not HAS_PRAAT:
+            seg = (
+                np.zeros(seg_len, dtype=np.float32)
+                if HAS_PRAAT
+                else win_24k[self.CENTER_START : self.CENTER_START + seg_len].copy()
+            )
         else:
             try:
                 snd = parselmouth.Sound(win_24k.astype(np.float64), sampling_frequency=float(self.PROC_SR))
@@ -310,21 +337,21 @@ class RealtimeVoiceChanger:
                     float(pitch_range),
                     1.0,
                 )
-                vals = out_snd.values[0]
-                start = self.CENTER_START
+                vals = out_snd.values[0].astype(np.float32, copy=False)
+                start = self._align_wsola_start(vals)
                 end = start + seg_len
                 if len(vals) >= end:
-                    seg = vals[start:end].astype(np.float32)
+                    seg = vals[start:end].copy()
                 elif len(vals) > start:
                     seg = np.zeros(seg_len, dtype=np.float32)
                     avail = len(vals) - start
-                    seg[:avail] = vals[start:].astype(np.float32)
+                    seg[:avail] = vals[start:]
                 else:
                     seg = np.zeros(seg_len, dtype=np.float32)
             except Exception:
                 seg = win_24k[self.CENTER_START : self.CENTER_START + seg_len].astype(np.float32, copy=True)
 
-        # Raised-cosine overlap crossfade (emits exactly HOP samples)
+        # Raised-cosine overlap crossfade (phase-aligned via WSOLA!)
         blended = self._prev_tail * self._fade_out + seg[: self.XFADE] * self._fade_in
         mid = seg[self.XFADE : self.HOP]
         self._prev_tail = seg[self.HOP :].copy()
@@ -350,7 +377,7 @@ class RealtimeVoiceChanger:
             sig_24k = filtered_in[self._decim_phase :: 2].astype(np.float32)
             self._decim_phase = (self._decim_phase + n_in) & 1
 
-            # 2. Accumulate into HOP chunks and run Praat TD-PSOLA
+            # 2. Accumulate into HOP chunks and run Praat TD-PSOLA + WSOLA
             if len(self._in_accum) == 0:
                 self._in_accum = sig_24k
             else:
@@ -389,18 +416,29 @@ class RealtimeVoiceChanger:
             out_48k, self._ups_zi = sosfilt(self._ups_sos, up, zi=self._ups_zi)
             out_48k = out_48k[:n_in]
 
-            # 4. Female vocal EQ polish (HP + 420Hz scoop + 2.8kHz presence + 5.2kHz air)
+            # 4. Clean female vocal EQ + 9.2 kHz anti-hiss low-pass
             if self._eq_sos is not None:
                 out_48k, self._eq_zi = sosfilt(self._eq_sos, out_48k, zi=self._eq_zi)
 
-            # 5. Smooth RMS noise gate
+            # 5. Smooth hysteresis RMS noise gate (no chattering between words)
             in_rms = float(np.sqrt(np.mean(mono_48k * mono_48k)))
-            target_gate = 1.0 if in_rms > 0.006 else (in_rms / 0.006) ** 2
-            alpha = 0.45 if target_gate > self._gate_gain else 0.14
+            if self._gate_open:
+                if in_rms < 0.007:
+                    self._gate_open = False
+            else:
+                if in_rms > 0.012:
+                    self._gate_open = True
+            target_gate = 1.0 if self._gate_open else 0.0
+            alpha = 0.35 if target_gate > self._gate_gain else 0.06
             g_start = self._gate_gain
             self._gate_gain += alpha * (target_gate - self._gate_gain)
             out_48k *= np.linspace(g_start, self._gate_gain, n_in, dtype=np.float64)
 
-            # 6. Soft-knee tanh limiter
-            out_48k = 0.98 * np.tanh(out_48k * 1.15)
+            # 6. Transparent soft-knee limiter (unity gain below 0.85 -> zero distortion)
+            ax = np.abs(out_48k)
+            out_48k = np.where(
+                ax <= 0.85,
+                out_48k,
+                np.sign(out_48k) * (0.85 + 0.13 * np.tanh((ax - 0.85) / 0.13)),
+            )
             return out_48k.astype(np.float32)

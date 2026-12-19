@@ -450,12 +450,8 @@ public class MicForegroundService extends Service {
                             if (aec != null) aec.setEnabled(true);
                         }
                     } catch (Exception ignored) {}
-                    try {
-                        if (AutomaticGainControl.isAvailable()) {
-                            agc = AutomaticGainControl.create(sessionId);
-                            if (agc != null) agc.setEnabled(true);
-                        }
-                    } catch (Exception ignored) {}
+                    // Keep NoiseSuppressor + AcousticEchoCanceler on, disable AutomaticGainControl
+                    // so quiet room noise isn't pumped into hiss/crackle between words.
                 }
 
                 notifyState(State.WAITING_PC, 0f, "");

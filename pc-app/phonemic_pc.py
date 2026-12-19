@@ -509,11 +509,15 @@ class AudioOutputEngine:
         )
         self._lock = threading.Lock()
         self._sfx_lock = threading.Lock()
-        self._queue = collections.deque(maxlen=20)
+        self._queue = collections.deque(maxlen=24)
         self._residual = np.empty(0, dtype=np.float32)
+        self._mic_primed = False
+        self._mic_need_fadein = False
 
-        self._mon_voice_queue = collections.deque(maxlen=20)
+        self._mon_voice_queue = collections.deque(maxlen=24)
         self._mon_voice_residual = np.empty(0, dtype=np.float32)
+        self._mon_primed = False
+        self._mon_need_fadein = False
 
         self._stream = None
         self._in_sr = TARGET_SR
@@ -627,7 +631,7 @@ class AudioOutputEngine:
                         channels=out_channels,
                         dtype="float32",
                         blocksize=0,
-                        latency="low",
+                        latency=0.04,
                         extra_settings=extra,
                         callback=callback,
                     )
@@ -797,24 +801,49 @@ class AudioOutputEngine:
     def _mic_output_callback(self, outdata, frames, time_info, status):
         if self.muted or not self.phone_streaming:
             mic_mono = np.zeros(frames, dtype=np.float32)
-            # Drain stale queue if muted
             while self._queue:
                 self._queue.popleft()
             self._residual = np.empty(0, dtype=np.float32)
+            self._mic_primed = False
+            self._mic_need_fadein = True
         else:
+            if not self._mic_primed:
+                if len(self._queue) >= 2:
+                    self._mic_primed = True
+                else:
+                    mic_mono = np.zeros(frames, dtype=np.float32)
+                    self._mic_need_fadein = True
+                    with self._sfx_lock:
+                        sfx_mono = self._mix_voices_locked(self._mic_voices, frames, self.sfx_volume)
+                    total = np.clip(sfx_mono, -1.0, 1.0) if sfx_mono is not None else mic_mono
+                    if self._out_channels == 1:
+                        outdata[:, 0] = total
+                    else:
+                        outdata[:, :] = total[:, None]
+                    return
+
             buf = self._residual
             while len(buf) < frames and self._queue:
                 chunk = self._queue.popleft()
                 buf = chunk if len(buf) == 0 else np.concatenate((buf, chunk))
 
             if len(buf) >= frames:
-                mic_mono = buf[:frames]
+                mic_mono = buf[:frames].copy()
                 self._residual = buf[frames:]
+                if self._mic_need_fadein:
+                    n_fi = min(64, len(mic_mono))
+                    mic_mono[:n_fi] *= np.linspace(0.0, 1.0, n_fi, dtype=np.float32)
+                    self._mic_need_fadein = False
             else:
                 mic_mono = np.zeros(frames, dtype=np.float32)
                 if len(buf) > 0:
-                    mic_mono[: len(buf)] = buf
+                    tail = buf.copy()
+                    n_fo = min(64, len(tail))
+                    tail[-n_fo:] *= np.linspace(1.0, 0.0, n_fo, dtype=np.float32)
+                    mic_mono[: len(tail)] = tail
                 self._residual = np.empty(0, dtype=np.float32)
+                self._mic_primed = False
+                self._mic_need_fadein = True
 
         with self._sfx_lock:
             sfx_mono = self._mix_voices_locked(self._mic_voices, frames, self.sfx_volume)
@@ -833,21 +862,39 @@ class AudioOutputEngine:
         total = np.zeros(frames, dtype=np.float32)
 
         if self.monitor_voice and self.phone_streaming and not self.muted:
-            buf = self._mon_voice_residual
-            while len(buf) < frames and self._mon_voice_queue:
-                chunk = self._mon_voice_queue.popleft()
-                buf = chunk if len(buf) == 0 else np.concatenate((buf, chunk))
-            if len(buf) >= frames:
-                total += buf[:frames]
-                self._mon_voice_residual = buf[frames:]
-            else:
-                if len(buf) > 0:
-                    total[: len(buf)] += buf
-                self._mon_voice_residual = np.empty(0, dtype=np.float32)
+            if not self._mon_primed:
+                if len(self._mon_voice_queue) >= 2:
+                    self._mon_primed = True
+                else:
+                    self._mon_need_fadein = True
+            if self._mon_primed:
+                buf = self._mon_voice_residual
+                while len(buf) < frames and self._mon_voice_queue:
+                    chunk = self._mon_voice_queue.popleft()
+                    buf = chunk if len(buf) == 0 else np.concatenate((buf, chunk))
+                if len(buf) >= frames:
+                    seg = buf[:frames].copy()
+                    self._mon_voice_residual = buf[frames:]
+                    if self._mon_need_fadein:
+                        n_fi = min(64, len(seg))
+                        seg[:n_fi] *= np.linspace(0.0, 1.0, n_fi, dtype=np.float32)
+                        self._mon_need_fadein = False
+                    total += seg
+                else:
+                    if len(buf) > 0:
+                        tail = buf.copy()
+                        n_fo = min(64, len(tail))
+                        tail[-n_fo:] *= np.linspace(1.0, 0.0, n_fo, dtype=np.float32)
+                        total[: len(tail)] += tail
+                    self._mon_voice_residual = np.empty(0, dtype=np.float32)
+                    self._mon_primed = False
+                    self._mon_need_fadein = True
         else:
             while self._mon_voice_queue:
                 self._mon_voice_queue.popleft()
             self._mon_voice_residual = np.empty(0, dtype=np.float32)
+            self._mon_primed = False
+            self._mon_need_fadein = True
 
         if self.monitor_sfx:
             with self._sfx_lock:
