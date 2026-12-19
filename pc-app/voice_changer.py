@@ -15,10 +15,8 @@ VOICE_PRESETS = {
     "off": {
         "id": "off",
         "label": "Giọng Gốc",
-        "pitch_hz": 0.0,
         "pitch": 0.0,
-        "formant": 1.0,
-        "pitch_range": 1.0,
+        "formant": 1.00,
         "hp_hz": 0.0,
         "scoop_db": 0.0,
         "presence_db": 0.0,
@@ -27,58 +25,48 @@ VOICE_PRESETS = {
     "banhbeo": {
         "id": "banhbeo",
         "label": "Gái Bánh Bèo",
-        "pitch_hz": 250.0,
-        "pitch": 0.0,
-        "formant": 1.27,
-        "pitch_range": 1.32,
-        "hp_hz": 185.0,
-        "scoop_db": -3.0,
-        "presence_db": 1.6,
-        "air_db": 2.2,
+        "pitch": 8.5,
+        "formant": 1.21,
+        "hp_hz": 175.0,
+        "scoop_db": -1.8,
+        "presence_db": 1.2,
+        "air_db": 1.2,
     },
     "vn_girl": {
         "id": "vn_girl",
         "label": "Gái VN Tự Nhiên",
-        "pitch_hz": 228.0,
-        "pitch": 0.0,
-        "formant": 1.22,
-        "pitch_range": 1.18,
-        "hp_hz": 170.0,
-        "scoop_db": -2.5,
-        "presence_db": 1.2,
-        "air_db": 1.5,
+        "pitch": 7.0,
+        "formant": 1.17,
+        "hp_hz": 160.0,
+        "scoop_db": -1.5,
+        "presence_db": 0.8,
+        "air_db": 0.8,
     },
     "anime": {
         "id": "anime",
         "label": "Anime Cute",
-        "pitch_hz": 278.0,
-        "pitch": 0.0,
-        "formant": 1.33,
-        "pitch_range": 1.35,
-        "hp_hz": 200.0,
-        "scoop_db": -3.0,
-        "presence_db": 1.8,
-        "air_db": 2.5,
+        "pitch": 10.0,
+        "formant": 1.26,
+        "hp_hz": 190.0,
+        "scoop_db": -2.0,
+        "presence_db": 1.5,
+        "air_db": 1.5,
     },
     "chibi": {
         "id": "chibi",
         "label": "Loli / Chibi",
-        "pitch_hz": 315.0,
-        "pitch": 0.0,
-        "formant": 1.40,
-        "pitch_range": 1.40,
-        "hp_hz": 215.0,
-        "scoop_db": -3.5,
-        "presence_db": 1.8,
-        "air_db": 2.5,
+        "pitch": 12.0,
+        "formant": 1.32,
+        "hp_hz": 205.0,
+        "scoop_db": -2.5,
+        "presence_db": 1.6,
+        "air_db": 1.8,
     },
     "deep": {
         "id": "deep",
         "label": "Quỷ Trầm",
-        "pitch_hz": 78.0,
-        "pitch": 0.0,
-        "formant": 0.82,
-        "pitch_range": 0.85,
+        "pitch": -5.0,
+        "formant": 0.84,
         "hp_hz": 65.0,
         "scoop_db": 0.0,
         "presence_db": 0.0,
@@ -92,10 +80,9 @@ def get_presets_list():
         {
             "id": VOICE_PRESETS[pid]["id"],
             "label": VOICE_PRESETS[pid]["label"],
-            "pitch_hz": VOICE_PRESETS[pid]["pitch_hz"],
+            "pitch_hz": 0.0,
             "pitch": VOICE_PRESETS[pid]["pitch"],
             "formant": VOICE_PRESETS[pid]["formant"],
-            "pitch_range": VOICE_PRESETS[pid]["pitch_range"],
         }
         for pid in PRESET_ORDER
     ]
@@ -138,31 +125,29 @@ def _make_high_shelf_sos(sr: float, fc: float, gain_db: float, q: float = 0.707)
 
 class RealtimeVoiceChanger:
     """
-    Streaming Male -> Vietnamese Female / Bánh Bèo / Anime Voice Changer powered by
-    Praat TD-PSOLA ('Change gender') + WSOLA cross-correlation phase alignment:
-      - 2x anti-alias decimation (48 kHz -> 24 kHz)
-      - 200 ms sliding window, 50 ms hop, 20 ms raised-cosine crossfade
-      - WSOLA phase alignment (±5 ms search) eliminates 20 Hz hop-boundary flutter
-      - Hysteresis RMS noise gate eliminates chattering/buzz between words
-      - Clean female EQ + 9.2 kHz anti-hiss LP + transparent soft-knee limiter (> 0.85)
+    Natural Constant-Ratio Male -> Female / Bánh Bèo / Anime Voice Changer using
+    Praat TD-PSOLA ('Override sampling frequency' + 'Resample' + 'To Manipulation' +
+    'Multiply frequencies' + 'DurationTier') + WSOLA cross-correlation phase alignment.
+
+    Unlike fixed-median 'Change gender' (which creates Auto-Tune/robotic pitch jumps
+    at every window boundary), constant-ratio TD-PSOLA preserves natural Vietnamese
+    tonal glides continuously across hops.
     """
 
     IN_SR = 48000
     PROC_SR = 24000
-    WIN = 4800          # 200 ms at 24 kHz
-    HOP = 1200          # 50 ms at 24 kHz
-    XFADE = 480         # 20 ms at 24 kHz
-    MAX_LAG = 120       # ±5 ms WSOLA alignment search
-    CENTER_START = 1560 # 65 ms into window
+    WIN = 5760          # 240 ms at 24 kHz
+    HOP = 1800          # 75 ms at 24 kHz
+    XFADE = 720         # 30 ms at 24 kHz
+    MAX_LAG = 144       # ±6 ms WSOLA alignment search
+    CENTER_START = 1620 # 67.5 ms into window
 
     def __init__(self, preset: str = "off", pitch: float = None, formant: float = None):
         self._lock = threading.Lock()
 
         self.preset = "off"
-        self.base_pitch_hz = 0.0
         self.pitch = 0.0
         self.formant = 1.0
-        self.pitch_range = 1.0
         self.hp_hz = 0.0
         self.scoop_db = 0.0
         self.presence_db = 0.0
@@ -204,8 +189,8 @@ class RealtimeVoiceChanger:
             sections.append(_make_peaking_sos(self.IN_SR, 2800.0, self.presence_db, q=1.0))
         if abs(self.air_db) >= 0.05:
             sections.append(_make_high_shelf_sos(self.IN_SR, 5200.0, self.air_db, q=0.707))
-        # Gentle 9.2 kHz low-pass anti-hiss filter removes high-frequency static/buzz
-        sections.append(butter(2, 9200.0, btype="lowpass", fs=self.IN_SR, output="sos"))
+        # Warm 8.2 kHz anti-buzz low-pass removes digital PSOLA metallic zing
+        sections.append(butter(2, 8200.0, btype="lowpass", fs=self.IN_SR, output="sos"))
 
         self._eq_sos = np.vstack(sections)
         self._eq_zi = np.zeros((self._eq_sos.shape[0], 2), dtype=np.float64)
@@ -226,15 +211,9 @@ class RealtimeVoiceChanger:
     def is_bypassed(self) -> bool:
         return (
             self.preset == "off"
-            and self.base_pitch_hz <= 0.0
             and abs(self.pitch) < 0.05
             and abs(self.formant - 1.0) < 0.01
         )
-
-    def effective_pitch_hz_locked(self) -> float:
-        base = self.base_pitch_hz if self.base_pitch_hz > 0.0 else 130.0
-        eff = base * (2.0 ** (self.pitch / 12.0))
-        return float(max(65.0, min(460.0, eff)))
 
     def set_preset(self, preset_id: str) -> dict:
         if preset_id not in VOICE_PRESETS:
@@ -243,10 +222,8 @@ class RealtimeVoiceChanger:
         with self._lock:
             was_bypass = self.is_bypassed()
             self.preset = p["id"]
-            self.base_pitch_hz = float(p["pitch_hz"])
             self.pitch = float(p["pitch"])
             self.formant = float(p["formant"])
-            self.pitch_range = float(p["pitch_range"])
             self.hp_hz = float(p["hp_hz"])
             self.scoop_db = float(p["scoop_db"])
             self.presence_db = float(p["presence_db"])
@@ -256,24 +233,26 @@ class RealtimeVoiceChanger:
                 self._reset_dsp_state_locked()
             return self.get_state_locked()
 
-    def set_params(self, pitch=None, formant=None, pitch_range=None) -> dict:
+    def set_params(self, pitch=None, formant=None) -> dict:
         with self._lock:
             was_bypass = self.is_bypassed()
             if self.preset == "off" and (pitch is not None or formant is not None):
-                self.base_pitch_hz = 228.0
-                self.pitch_range = 1.2
-                self.hp_hz = 170.0
-                self.scoop_db = -2.5
-                self.presence_db = 1.2
-                self.air_db = 1.5
+                self.hp_hz = 160.0
+                self.scoop_db = -1.5
+                self.presence_db = 0.8
+                self.air_db = 0.8
             if pitch is not None:
                 self.pitch = max(-12.0, min(12.0, float(pitch)))
                 self.preset = "custom"
             if formant is not None:
                 self.formant = max(0.70, min(1.50, float(formant)))
                 self.preset = "custom"
-            if pitch_range is not None:
-                self.pitch_range = max(0.5, min(2.0, float(pitch_range)))
+            if self.preset == "custom" and abs(self.pitch) < 0.05 and abs(self.formant - 1.0) < 0.01:
+                self.preset = "off"
+                self.hp_hz = 0.0
+                self.scoop_db = 0.0
+                self.presence_db = 0.0
+                self.air_db = 0.0
             self._rebuild_eq_locked()
             if was_bypass and not self.is_bypassed():
                 self._reset_dsp_state_locked()
@@ -282,11 +261,10 @@ class RealtimeVoiceChanger:
     def get_state_locked(self) -> dict:
         return {
             "preset": self.preset,
-            "pitch_hz": round(self.effective_pitch_hz_locked(), 1) if not self.is_bypassed() else 0.0,
+            "pitch_hz": 0.0,
             "pitch": round(self.pitch, 2),
             "formant": round(self.formant, 3),
-            "pitch_range": round(self.pitch_range, 2),
-            "engine": "praat-tdpsola-wsola" if HAS_PRAAT else "bypass",
+            "engine": "praat-const-ratio-psola" if HAS_PRAAT else "bypass",
         }
 
     def get_state(self) -> dict:
@@ -305,17 +283,13 @@ class RealtimeVoiceChanger:
         if search_hi <= search_lo:
             return default_start
 
-        # Search window covering [search_lo .. search_hi + XFADE]
         region = vals[search_lo : search_hi + self.XFADE]
         corr = correlate(region, self._prev_tail, mode="valid", method="auto")
         if len(corr) == 0:
             return default_start
-        best_offset = int(np.argmax(corr))
-        return search_lo + best_offset
+        return search_lo + int(np.argmax(corr))
 
-    def _process_praat_hop_locked(
-        self, win_24k: np.ndarray, eff_pitch_hz: float, formant_ratio: float, pitch_range: float
-    ) -> np.ndarray:
+    def _process_praat_hop_locked(self, win_24k: np.ndarray, pitch_mult: float, formant_ratio: float) -> np.ndarray:
         seg_len = self.HOP + self.XFADE
         win_rms = float(np.sqrt(np.mean(win_24k * win_24k)))
         if win_rms < 0.0015 or not HAS_PRAAT:
@@ -327,17 +301,28 @@ class RealtimeVoiceChanger:
         else:
             try:
                 snd = parselmouth.Sound(win_24k.astype(np.float64), sampling_frequency=float(self.PROC_SR))
-                out_snd = praat_call(
-                    snd,
-                    "Change gender",
-                    75.0,
-                    500.0,
-                    float(formant_ratio),
-                    float(eff_pitch_hz),
-                    float(pitch_range),
-                    1.0,
+                if abs(formant_ratio - 1.0) >= 0.005:
+                    praat_call(snd, "Override sampling frequency", float(self.PROC_SR) * formant_ratio)
+                    snd_rs = praat_call(snd, "Resample", float(self.PROC_SR), 16)
+                else:
+                    snd_rs = snd
+
+                manip = praat_call(
+                    snd_rs, "To Manipulation", 0.01, 75.0 * formant_ratio, 500.0 * formant_ratio
                 )
+                pt = praat_call(manip, "Extract pitch tier")
+                rel_pitch = pitch_mult / formant_ratio
+                praat_call(pt, "Multiply frequencies", snd_rs.xmin, snd_rs.xmax, rel_pitch)
+                praat_call([manip, pt], "Replace pitch tier")
+
+                if abs(formant_ratio - 1.0) >= 0.005:
+                    dt = praat_call(manip, "Extract duration tier")
+                    praat_call(dt, "Add point", 0.5 * (snd_rs.xmin + snd_rs.xmax), formant_ratio)
+                    praat_call([manip, dt], "Replace duration tier")
+
+                out_snd = praat_call(manip, "Get resynthesis (overlap-add)")
                 vals = out_snd.values[0].astype(np.float32, copy=False)
+
                 start = self._align_wsola_start(vals)
                 end = start + seg_len
                 if len(vals) >= end:
@@ -351,7 +336,6 @@ class RealtimeVoiceChanger:
             except Exception:
                 seg = win_24k[self.CENTER_START : self.CENTER_START + seg_len].astype(np.float32, copy=True)
 
-        # Raised-cosine overlap crossfade (phase-aligned via WSOLA!)
         blended = self._prev_tail * self._fade_out + seg[: self.XFADE] * self._fade_in
         mid = seg[self.XFADE : self.HOP]
         self._prev_tail = seg[self.HOP :].copy()
@@ -365,9 +349,8 @@ class RealtimeVoiceChanger:
             if self.is_bypassed():
                 return mono_48k
 
-            eff_pitch_hz = self.effective_pitch_hz_locked()
+            pitch_mult = float(2.0 ** (self.pitch / 12.0))
             formant_ratio = float(self.formant)
-            pitch_range = float(self.pitch_range)
             n_in = len(mono_48k)
 
             # 1. Anti-alias lowpass + 2x decimate (48 kHz -> 24 kHz)
@@ -377,7 +360,7 @@ class RealtimeVoiceChanger:
             sig_24k = filtered_in[self._decim_phase :: 2].astype(np.float32)
             self._decim_phase = (self._decim_phase + n_in) & 1
 
-            # 2. Accumulate into HOP chunks and run Praat TD-PSOLA + WSOLA
+            # 2. Accumulate into HOP chunks and run constant-ratio Praat TD-PSOLA + WSOLA
             if len(self._in_accum) == 0:
                 self._in_accum = sig_24k
             else:
@@ -392,7 +375,7 @@ class RealtimeVoiceChanger:
                 self._in_buf[: -self.HOP] = self._in_buf[self.HOP :]
                 self._in_buf[-self.HOP :] = chunk
                 hop_outputs.append(
-                    self._process_praat_hop_locked(self._in_buf, eff_pitch_hz, formant_ratio, pitch_range)
+                    self._process_praat_hop_locked(self._in_buf, pitch_mult, formant_ratio)
                 )
 
             self._in_accum = self._in_accum[pos:]
@@ -416,17 +399,17 @@ class RealtimeVoiceChanger:
             out_48k, self._ups_zi = sosfilt(self._ups_sos, up, zi=self._ups_zi)
             out_48k = out_48k[:n_in]
 
-            # 4. Clean female vocal EQ + 9.2 kHz anti-hiss low-pass
+            # 4. Warm female EQ + 8.2 kHz anti-buzz low-pass
             if self._eq_sos is not None:
                 out_48k, self._eq_zi = sosfilt(self._eq_sos, out_48k, zi=self._eq_zi)
 
-            # 5. Smooth hysteresis RMS noise gate (no chattering between words)
+            # 5. Smooth hysteresis RMS noise gate
             in_rms = float(np.sqrt(np.mean(mono_48k * mono_48k)))
             if self._gate_open:
-                if in_rms < 0.007:
+                if in_rms < 0.0065:
                     self._gate_open = False
             else:
-                if in_rms > 0.012:
+                if in_rms > 0.011:
                     self._gate_open = True
             target_gate = 1.0 if self._gate_open else 0.0
             alpha = 0.35 if target_gate > self._gate_gain else 0.06

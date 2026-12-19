@@ -509,12 +509,12 @@ class AudioOutputEngine:
         )
         self._lock = threading.Lock()
         self._sfx_lock = threading.Lock()
-        self._queue = collections.deque(maxlen=24)
+        self._queue = collections.deque(maxlen=30)
         self._residual = np.empty(0, dtype=np.float32)
         self._mic_primed = False
         self._mic_need_fadein = False
 
-        self._mon_voice_queue = collections.deque(maxlen=24)
+        self._mon_voice_queue = collections.deque(maxlen=30)
         self._mon_voice_residual = np.empty(0, dtype=np.float32)
         self._mon_primed = False
         self._mon_need_fadein = False
@@ -1045,7 +1045,7 @@ function renderVoicePresets() {
     const btn = document.createElement('button');
     btn.className = 'pad' + (active === vp.id ? ' playing' : '');
     btn.style.minHeight = '64px';
-    const sub = vp.id === 'off' ? 'Bypass' : `${Math.round(vp.pitch_hz || 0)}Hz | ${Number(vp.formant).toFixed(2)}x`;
+    const sub = vp.id === 'off' ? 'Bypass' : `${vp.pitch > 0 ? '+' : ''}${Number(vp.pitch).toFixed(1)}st | ${Number(vp.formant).toFixed(2)}x`;
     btn.innerHTML = `<div><div class="ptitle">${vp.label}</div><div class="psub">${sub}</div></div>`;
     btn.onclick = () => selectVoicePreset(vp.id);
     host.appendChild(btn);

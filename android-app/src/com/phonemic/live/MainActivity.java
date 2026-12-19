@@ -86,12 +86,12 @@ public class MainActivity extends Activity implements MicForegroundService.State
     private final ExecutorService netExec = Executors.newSingleThreadExecutor();
     private final List<SoundPad> allPads = new ArrayList<>();
     private final List<VoicePreset> voicePresets = new ArrayList<>(Arrays.asList(
-            new VoicePreset("off", "Giọng Gốc", 0f, 0f, 1.0f),
-            new VoicePreset("banhbeo", "Gái Bánh Bèo", 250f, 0f, 1.27f),
-            new VoicePreset("vn_girl", "Gái VN Tự Nhiên", 228f, 0f, 1.22f),
-            new VoicePreset("anime", "Anime Cute", 278f, 0f, 1.33f),
-            new VoicePreset("chibi", "Loli / Chibi", 315f, 0f, 1.40f),
-            new VoicePreset("deep", "Quỷ Trầm", 78f, 0f, 0.82f)
+            new VoicePreset("off", "Giọng Gốc", 0f, 0f, 1.00f),
+            new VoicePreset("banhbeo", "Gái Bánh Bèo", 0f, 8.5f, 1.21f),
+            new VoicePreset("vn_girl", "Gái VN Tự Nhiên", 0f, 7.0f, 1.17f),
+            new VoicePreset("anime", "Anime Cute", 0f, 10.0f, 1.26f),
+            new VoicePreset("chibi", "Loli / Chibi", 0f, 12.0f, 1.32f),
+            new VoicePreset("deep", "Quỷ Trầm", 0f, -5.0f, 0.84f)
     ));
 
     private LinearLayout rootLayout;
@@ -489,7 +489,7 @@ public class MainActivity extends Activity implements MicForegroundService.State
             if ("off".equals(vp.id)) {
                 tSub.setText("Bypass");
             } else {
-                tSub.setText(String.format("%dHz | %.2fx", Math.round(vp.pitchHz), vp.formant));
+                tSub.setText(String.format("%s%.1fst | %.2fx", vp.pitch > 0 ? "+" : "", vp.pitch, vp.formant));
             }
             tSub.setTextColor(Color.parseColor(isActive ? cInvInk() : cMuted()));
             tSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f);
