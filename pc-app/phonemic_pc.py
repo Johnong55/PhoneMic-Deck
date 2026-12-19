@@ -26,6 +26,10 @@ import sounddevice as sd
 from PIL import Image, ImageDraw
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
+if APP_DIR not in sys.path:
+    sys.path.insert(0, APP_DIR)
+from voice_changer import RealtimeVoiceChanger, VOICE_PRESETS, PRESET_ORDER, get_presets_list
+
 BASE_DIR = os.path.dirname(APP_DIR)
 SOUNDS_DIR = os.path.join(BASE_DIR, "sounds")
 CUSTOM_SOUNDS_DIR = os.path.join(SOUNDS_DIR, "custom")
@@ -52,6 +56,10 @@ DEFAULT_CONFIG = {
     "sfx_volume": 0.85,
     "monitor_sfx": True,
     "monitor_sfx_volume": 0.60,
+    "voice_preset": "off",
+    "voice_pitch": 0.0,
+    "voice_formant": 1.0,
+    "monitor_voice": False,
 }
 
 
@@ -480,12 +488,32 @@ class _ActiveVoice:
 
 
 class AudioOutputEngine:
-    def __init__(self, soundboard: SoundboardManager, monitor_speakers=False, muted=False, sfx_volume=0.85, monitor_sfx=True, monitor_sfx_volume=0.60):
+    def __init__(
+        self,
+        soundboard: SoundboardManager,
+        monitor_speakers=False,
+        muted=False,
+        sfx_volume=0.85,
+        monitor_sfx=True,
+        monitor_sfx_volume=0.60,
+        voice_preset="off",
+        voice_pitch=None,
+        voice_formant=None,
+        monitor_voice=False,
+    ):
         self.soundboard = soundboard
+        self.voice_changer = RealtimeVoiceChanger(
+            preset=voice_preset,
+            pitch=voice_pitch if voice_preset == "custom" else None,
+            formant=voice_formant if voice_preset == "custom" else None,
+        )
         self._lock = threading.Lock()
         self._sfx_lock = threading.Lock()
         self._queue = collections.deque(maxlen=6)
         self._residual = np.empty(0, dtype=np.float32)
+
+        self._mon_voice_queue = collections.deque(maxlen=6)
+        self._mon_voice_residual = np.empty(0, dtype=np.float32)
 
         self._stream = None
         self._in_sr = TARGET_SR
@@ -510,6 +538,7 @@ class AudioOutputEngine:
         self.sfx_volume = float(sfx_volume)
         self.monitor_sfx = bool(monitor_sfx)
         self.monitor_sfx_volume = float(monitor_sfx_volume)
+        self.monitor_voice = bool(monitor_voice)
         self.refresh_devices()
 
     def refresh_devices(self, reinit_portaudio=False):
@@ -532,7 +561,7 @@ class AudioOutputEngine:
 
         if self.output_mode == "vbcable" or self.phone_streaming:
             self.ensure_primary_stream(TARGET_SR)
-        if self.monitor_sfx:
+        if self.monitor_sfx or self.monitor_voice:
             self.ensure_monitor_stream()
 
     def set_monitor_speakers(self, enabled: bool):
@@ -550,10 +579,22 @@ class AudioOutputEngine:
         if self.monitor_sfx:
             self.ensure_monitor_stream()
         else:
-            with self._lock:
-                self._close_monitor_stream_locked()
             with self._sfx_lock:
                 self._mon_voices.clear()
+            if not self.monitor_voice:
+                with self._lock:
+                    self._close_monitor_stream_locked()
+
+    def set_monitor_voice(self, enabled: bool):
+        self.monitor_voice = bool(enabled)
+        if self.monitor_voice:
+            self.ensure_monitor_stream()
+        else:
+            self._mon_voice_queue.clear()
+            self._mon_voice_residual = np.empty(0, dtype=np.float32)
+            if not self.monitor_sfx:
+                with self._lock:
+                    self._close_monitor_stream_locked()
 
     def set_monitor_sfx_volume(self, vol: float):
         self.monitor_sfx_volume = max(0.0, min(1.5, float(vol)))
@@ -623,7 +664,7 @@ class AudioOutputEngine:
 
     def ensure_monitor_stream(self):
         with self._lock:
-            if not self.monitor_sfx:
+            if not (self.monitor_sfx or self.monitor_voice):
                 return False
             if self._mon_stream is not None:
                 return True
@@ -721,11 +762,20 @@ class AudioOutputEngine:
             return list(dict.fromkeys(v.pad_id for v in self._mic_voices))
 
     def push_pcm_float(self, mono_samples: np.ndarray, in_sr: int):
-        if self._stream is None:
-            return
-        if self._out_sr != in_sr and len(mono_samples) > 1:
-            mono_samples = resample_mono(mono_samples, in_sr, self._out_sr)
-        self._queue.append(mono_samples)
+        if in_sr != TARGET_SR and len(mono_samples) > 1:
+            mono_48k = resample_mono(mono_samples, in_sr, TARGET_SR)
+        else:
+            mono_48k = mono_samples
+
+        processed_48k = self.voice_changer.process(mono_48k)
+
+        if self._stream is not None:
+            out_chunk = resample_mono(processed_48k, TARGET_SR, self._out_sr) if self._out_sr != TARGET_SR else processed_48k
+            self._queue.append(out_chunk)
+
+        if self.monitor_voice and self._mon_stream is not None and not self.muted:
+            mon_chunk = resample_mono(processed_48k, TARGET_SR, self._mon_sr) if self._mon_sr != TARGET_SR else processed_48k
+            self._mon_voice_queue.append(mon_chunk)
 
     def _mix_voices_locked(self, voices_list, frames: int, gain: float) -> np.ndarray:
         if not voices_list:
@@ -780,20 +830,36 @@ class AudioOutputEngine:
             outdata[:, :] = total[:, None]
 
     def _mon_output_callback(self, outdata, frames, time_info, status):
-        if not self.monitor_sfx:
-            outdata.fill(0.0)
-            return
-        with self._sfx_lock:
-            sfx_mono = self._mix_voices_locked(self._mon_voices, frames, self.monitor_sfx_volume)
+        total = np.zeros(frames, dtype=np.float32)
 
-        if sfx_mono is None:
-            outdata.fill(0.0)
-            return
-        sfx_mono = np.clip(sfx_mono, -1.0, 1.0)
-        if self._mon_channels == 1:
-            outdata[:, 0] = sfx_mono
+        if self.monitor_voice and self.phone_streaming and not self.muted:
+            buf = self._mon_voice_residual
+            while len(buf) < frames and self._mon_voice_queue:
+                chunk = self._mon_voice_queue.popleft()
+                buf = chunk if len(buf) == 0 else np.concatenate((buf, chunk))
+            if len(buf) >= frames:
+                total += buf[:frames]
+                self._mon_voice_residual = buf[frames:]
+            else:
+                if len(buf) > 0:
+                    total[: len(buf)] += buf
+                self._mon_voice_residual = np.empty(0, dtype=np.float32)
         else:
-            outdata[:, :] = sfx_mono[:, None]
+            while self._mon_voice_queue:
+                self._mon_voice_queue.popleft()
+            self._mon_voice_residual = np.empty(0, dtype=np.float32)
+
+        if self.monitor_sfx:
+            with self._sfx_lock:
+                sfx_mono = self._mix_voices_locked(self._mon_voices, frames, self.monitor_sfx_volume)
+            if sfx_mono is not None:
+                total += sfx_mono
+
+        total = np.clip(total, -1.0, 1.0)
+        if self._mon_channels == 1:
+            outdata[:, 0] = total
+        else:
+            outdata[:, :] = total[:, None]
 
 
 WEB_DECK_HTML = """<!DOCTYPE html>
@@ -863,13 +929,22 @@ WEB_DECK_HTML = """<!DOCTYPE html>
 
   <div class="bar">
     <label>Âm lượng SFX (Mic): <input id="sfxVol" type="range" min="0" max="150" value="85" oninput="pushSettings()" /> <span id="sfxVolTxt">85%</span></label>
-    <label><input id="monChk" type="checkbox" checked onchange="pushSettings()" /> Nghe trên tai nghe PC</label>
+    <label><input id="monChk" type="checkbox" checked onchange="pushSettings()" /> Nghe SFX trên tai nghe PC</label>
+  </div>
+
+  <div class="section-title">VOICE CHANGER (ĐỔI GIỌNG LIVE)</div>
+  <div id="voiceGrid" class="grid" style="margin-bottom:10px"></div>
+  <div class="bar">
+    <label>Pitch: <input id="pitchSlider" type="range" min="-12" max="12" step="0.5" value="0" oninput="pushVoiceCustom()" /> <span id="pitchTxt">0.0</span></label>
+    <label>Formant: <input id="formantSlider" type="range" min="0.75" max="1.45" step="0.01" value="1.00" oninput="pushVoiceCustom()" /> <span id="formantTxt">1.00x</span></label>
+    <label><input id="monVoiceChk" type="checkbox" onchange="pushVoiceMonitor()" /> Nghe thử giọng đã đổi</label>
   </div>
 
   <div id="sections"></div>
 </div>
 <script>
 let stateData = null;
+let voiceDragTimer = null;
 if (localStorage.getItem('pm_light') === '1') {
   document.body.classList.add('light');
 }
@@ -885,7 +960,8 @@ async function fetchState() {
     stateData = await r.json();
     const pill = document.getElementById('statusPill');
     if (stateData.streaming) {
-      pill.textContent = stateData.muted ? 'MIC MUTED' : 'LIVE 48KHZ';
+      const vp = (stateData.voice_preset && stateData.voice_preset !== 'off') ? ' • ' + stateData.voice_preset.toUpperCase() : '';
+      pill.textContent = stateData.muted ? 'MIC MUTED' : ('LIVE 48KHZ' + vp);
       pill.className = 'pill live';
     } else if ((stateData.connected_devices || []).length > 0) {
       pill.textContent = stateData.connected_devices[0].model + ' CONNECTED';
@@ -898,8 +974,66 @@ async function fetchState() {
     document.getElementById('sfxVol').value = volPct;
     document.getElementById('sfxVolTxt').textContent = volPct + '%';
     document.getElementById('monChk').checked = !!stateData.monitor_sfx;
+    if (!voiceDragTimer) {
+      const pitchVal = Number(stateData.voice_pitch || 0);
+      const formantVal = Number(stateData.voice_formant || 1.0);
+      document.getElementById('pitchSlider').value = pitchVal;
+      document.getElementById('pitchTxt').textContent = (pitchVal > 0 ? '+' : '') + pitchVal.toFixed(1);
+      document.getElementById('formantSlider').value = formantVal;
+      document.getElementById('formantTxt').textContent = formantVal.toFixed(2) + 'x';
+    }
+    document.getElementById('monVoiceChk').checked = !!stateData.monitor_voice;
+    renderVoicePresets();
     renderSections();
   } catch (e) {}
+}
+
+function renderVoicePresets() {
+  if (!stateData) return;
+  const host = document.getElementById('voiceGrid');
+  const active = stateData.voice_preset || 'off';
+  const presets = stateData.voice_presets || [];
+  host.innerHTML = '';
+  for (const vp of presets) {
+    const btn = document.createElement('button');
+    btn.className = 'pad' + (active === vp.id ? ' playing' : '');
+    btn.style.minHeight = '64px';
+    const sub = vp.id === 'off' ? 'Bypass' : `P:${vp.pitch > 0 ? '+' : ''}${vp.pitch} | F:${Number(vp.formant).toFixed(2)}x`;
+    btn.innerHTML = `<div><div class="ptitle">${vp.label}</div><div class="psub">${sub}</div></div>`;
+    btn.onclick = () => selectVoicePreset(vp.id);
+    host.appendChild(btn);
+  }
+}
+
+async function selectVoicePreset(preset) {
+  await fetch('/api/voice', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({preset}) });
+  fetchState();
+}
+
+function pushVoiceCustom() {
+  const pitch = parseFloat(document.getElementById('pitchSlider').value);
+  const formant = parseFloat(document.getElementById('formantSlider').value);
+  document.getElementById('pitchTxt').textContent = (pitch > 0 ? '+' : '') + pitch.toFixed(1);
+  document.getElementById('formantTxt').textContent = formant.toFixed(2) + 'x';
+  clearTimeout(voiceDragTimer);
+  voiceDragTimer = setTimeout(async () => {
+    voiceDragTimer = null;
+    await fetch('/api/voice', {
+      method: 'POST',
+      headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ pitch, formant })
+    });
+    fetchState();
+  }, 120);
+}
+
+async function pushVoiceMonitor() {
+  const monitor_voice = document.getElementById('monVoiceChk').checked;
+  await fetch('/api/voice', {
+    method: 'POST',
+    headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ monitor_voice })
+  });
 }
 
 function renderSections() {
@@ -1057,6 +1191,17 @@ def make_control_handler(controller):
                 self._send_json(200, {"ok": True})
                 return
 
+            if parsed.path == "/api/voice":
+                raw = self._read_body()
+                try:
+                    data = json.loads(raw.decode("utf-8")) if raw else {}
+                except Exception:
+                    self._send_json(400, {"error": "invalid_json"})
+                    return
+                st = controller.apply_voice(data)
+                self._send_json(200, {"ok": True, "voice": st})
+                return
+
             if parsed.path == "/api/upload":
                 qs = urllib.parse.parse_qs(parsed.query)
                 fname = qs.get("name", ["custom.wav"])[0]
@@ -1085,6 +1230,7 @@ class PhoneMicController:
         self.soundboard = SoundboardManager()
         monitor = False if force_no_speaker else bool(cfg.get("monitor_speakers", False))
         monitor_sfx = False if force_no_speaker else bool(cfg.get("monitor_sfx", True))
+        monitor_voice = False if force_no_speaker else bool(cfg.get("monitor_voice", False))
         self.audio = AudioOutputEngine(
             self.soundboard,
             monitor_speakers=monitor,
@@ -1092,6 +1238,10 @@ class PhoneMicController:
             sfx_volume=float(cfg.get("sfx_volume", 0.85)),
             monitor_sfx=monitor_sfx,
             monitor_sfx_volume=float(cfg.get("monitor_sfx_volume", 0.60)),
+            voice_preset=str(cfg.get("voice_preset", "off")),
+            voice_pitch=cfg.get("voice_pitch", 0.0),
+            voice_formant=cfg.get("voice_formant", 1.0),
+            monitor_voice=monitor_voice,
         )
         self.stop_event = threading.Event()
         self.state_lock = threading.Lock()
@@ -1128,6 +1278,7 @@ class PhoneMicController:
         with self.state_lock:
             streaming = self.streaming
             devs = [{"serial": s, "model": m} for s, m in self.connected_devices]
+        vst = self.audio.voice_changer.get_state()
         return {
             "streaming": streaming,
             "muted": self.audio.muted,
@@ -1137,8 +1288,40 @@ class PhoneMicController:
             "monitor_sfx": self.audio.monitor_sfx,
             "monitor_sfx_volume": self.audio.monitor_sfx_volume,
             "playing_ids": self.audio.get_playing_ids(),
+            "voice_preset": vst["preset"],
+            "voice_pitch": vst["pitch"],
+            "voice_formant": vst["formant"],
+            "monitor_voice": self.audio.monitor_voice,
+            "voice_presets": get_presets_list(),
             "pads": self.soundboard.get_metadata_list(),
         }
+
+    def apply_voice(self, data: dict):
+        if "preset" in data and data["preset"] is not None:
+            st = self.audio.voice_changer.set_preset(str(data["preset"]))
+            self.cfg["voice_preset"] = st["preset"]
+            self.cfg["voice_pitch"] = st["pitch"]
+            self.cfg["voice_formant"] = st["formant"]
+        if "pitch" in data or "formant" in data or "brightness" in data or "hp_hz" in data:
+            st = self.audio.voice_changer.set_params(
+                pitch=data.get("pitch"),
+                formant=data.get("formant"),
+                brightness=data.get("brightness"),
+                hp_hz=data.get("hp_hz"),
+            )
+            self.cfg["voice_preset"] = st["preset"]
+            self.cfg["voice_pitch"] = st["pitch"]
+            self.cfg["voice_formant"] = st["formant"]
+        if "monitor_voice" in data:
+            mv = bool(data["monitor_voice"])
+            self.cfg["monitor_voice"] = mv
+            self.audio.set_monitor_voice(mv)
+        save_config(self.cfg)
+        self._notify_ui()
+        res = self.audio.voice_changer.get_state()
+        res["monitor_voice"] = self.audio.monitor_voice
+        LOG.info("Voice Changer: %s", res)
+        return res
 
     def apply_settings(self, data: dict):
         if "sfx_volume" in data:
@@ -1427,6 +1610,34 @@ def run_tray_app():
         save_config(cfg)
         refresh_icon()
 
+    def on_toggle_monitor_voice(icon, item):
+        new_val = not bool(cfg.get("monitor_voice", False))
+        controller.apply_voice({"monitor_voice": new_val})
+
+    def make_voice_handler(preset_id):
+        def _handler(icon, item):
+            controller.apply_voice({"preset": preset_id})
+        return _handler
+
+    voice_menu_items = [
+        pystray.MenuItem(
+            VOICE_PRESETS[pid]["label"],
+            make_voice_handler(pid),
+            checked=lambda item, p=pid: controller.audio.voice_changer.get_state()["preset"] == p,
+            radio=True,
+        )
+        for pid in PRESET_ORDER
+    ]
+    voice_menu_items.append(pystray.Menu.SEPARATOR)
+    voice_menu_items.append(
+        pystray.MenuItem(
+            "Nghe thử giọng đã đổi (Voice Monitor)",
+            on_toggle_monitor_voice,
+            checked=lambda item: bool(controller.audio.monitor_voice),
+        )
+    )
+    voice_submenu = pystray.Menu(*voice_menu_items)
+
     def on_toggle_monitor(icon, item):
         new_val = not bool(cfg.get("monitor_speakers", False))
         cfg["monitor_speakers"] = new_val
@@ -1472,6 +1683,7 @@ def run_tray_app():
         pystray.MenuItem(current_output_text, None, enabled=False),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("Mở Stream Deck (Web UI)", on_open_web_deck, default=True),
+        pystray.MenuItem("Đổi giọng (Voice Changer)", voice_submenu),
         pystray.MenuItem("Dừng tất cả âm thanh SFX", on_stop_all_sfx),
         pystray.MenuItem("Bật mic trên điện thoại", on_start_phone),
         pystray.MenuItem("Tắt mic trên điện thoại", on_stop_phone),
@@ -1552,6 +1764,21 @@ def run_self_test():
             method="POST",
         )
         urllib.request.urlopen(req_stop, timeout=5).read()
+
+        # 1b. Verify Voice Changer API switching
+        for vp in ("anime", "off"):
+            req_v = urllib.request.Request(
+                f"http://127.0.0.1:{controller.control_port}/api/voice",
+                data=json.dumps({"preset": vp}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_v, timeout=5) as rv:
+                vres = json.loads(rv.read().decode("utf-8"))
+            if not vres.get("ok") or vres["voice"]["preset"] != vp:
+                print(f"[FAIL] /api/voice preset={vp} that bai: {vres}")
+                return 7
+        print("[INFO] Voice Changer HTTP /api/voice: anime -> off OK.")
 
         # 2. Verify ADB + live PCM from connected phone
         adb_path = controller.adb_path

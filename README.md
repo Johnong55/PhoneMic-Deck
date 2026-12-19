@@ -15,6 +15,11 @@ Tải trực tiếp bộ cài đặt đã đóng gói tại trang **[GitHub Rele
 ## Tính năng nổi bật
 
 - **Live Mic 48 kHz qua USB ADB:** Thu âm trực tiếp không qua Wi-Fi nên ổn định và độ trễ cực thấp, hỗ trợ 3 chế độ (`Đàm thoại` lọc ồn, `Tiêu chuẩn`, `Raw`) + chỉnh Gain (`0.5x – 3.0x`) + Mute nhanh.
+- **Voice Changer đổi giọng Nam → Nữ / Anime thời gian thực (`pc-app/voice_changer.py`):**
+  - Chạy mượt bằng DSP thuần NumPy/SciPy (trung bình `< 0.5 ms` mỗi khung 10 ms trên CPU, **không cần GPU NVIDIA**, không làm giật game).
+  - Kết hợp dịch cao độ **Phase Vocoder** + bóp **Formant** độc lập (bảo toàn âm gió `s/sh/t` rõ nét) + **High-Pass**, **Brightness EQ** và **Noise Gate**.
+  - 6 preset bấm nhanh ngay trên điện thoại / Web UI / System Tray: `Giọng Gốc`, **`Anime Cute`**, `Nữ Tự Nhiên`, `Chị Gái`, `Loli / Chibi`, `Quỷ Trầm`, kèm thanh kéo chỉnh tay **Pitch** (`-12..+12 st`), **Formant** (`0.75x..1.45x`) và chế độ **Nghe thử giọng đã đổi**.
+- **Giao diện 1 màn hình đơn sắc đen–trắng (`◐`):** Chuyển tức thì giữa **Giấy đen mực trắng** và **Giấy trắng mực đen**, hỗ trợ xoay ngang thành 5 cột (như Elgato Stream Deck), tự giữ sáng màn hình khi mở app.
 - **Stream Deck trên điện thoại & Web UI (`http://127.0.0.1:27191/`):**
   - **💥 18 âm thanh Valorant (`sounds/valorant`):** Raze (*Fire in the hole!*), Jett (*Watch this!*), Sova (*Nowhere to run!*), Reyna (*The hunt begins!*), Brimstone, Sage, Chamber, Phoenix, Viper, Omen TP, Yoru, Neon, Gekko, Iso, **Fake Spike Defuse**, **Fake Spike Plant**, **ACE**, **Revive Me Jett**.
   - **😂 12 Meme hài (`sounds/memes`):** Vine Boom, Bruh, Emotional Damage, Sad Violin, MLG Airhorn, Bonk, Reverb Fart, HUH? Cat, Among Us SUS, Mission Failed, Crickets, Nani?!
