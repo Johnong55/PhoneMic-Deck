@@ -42,6 +42,9 @@ public class MainActivity extends Activity implements MicForegroundService.State
     private MicForegroundService.State uiState = MicForegroundService.State.STOPPED;
     private String uiMode = MicForegroundService.MODE_VOICE;
     private float uiGain = 1.0f;
+    private String uiError = "";
+    private boolean themeAppliedOnce = false;
+    private boolean isDraggingGain = false;
 
     private LinearLayout rootLayout;
     private TextView titleText;
@@ -345,8 +348,8 @@ public class MainActivity extends Activity implements MicForegroundService.State
                     sendSettingsUpdate();
                 }
             }
-            @Override public void onStartTrackingTouch(SeekBar seekBar) {}
-            @Override public void onStopTrackingTouch(SeekBar seekBar) {}
+            @Override public void onStartTrackingTouch(SeekBar seekBar) { isDraggingGain = true; }
+            @Override public void onStopTrackingTouch(SeekBar seekBar) { isDraggingGain = false; }
         });
         rootLayout.addView(gainSeek, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
@@ -525,12 +528,25 @@ public class MainActivity extends Activity implements MicForegroundService.State
     @Override
     public void onStateChanged(MicForegroundService.State state, float rmsLevel, String mode, float gain, String errorMsg) {
         runOnUiThread(() -> {
+            String err = errorMsg != null ? errorMsg : "";
+            boolean changed = !themeAppliedOnce
+                    || state != uiState
+                    || (mode != null && !mode.equals(uiMode))
+                    || !err.equals(uiError);
             uiState = state;
             if (mode != null) uiMode = mode;
-            uiGain = gain;
-            applyTheme();
-            if (state == MicForegroundService.State.ERROR && errorMsg != null && !errorMsg.isEmpty()) {
-                stateSub.setText(errorMsg);
+            uiError = err;
+            if (!isDraggingGain && Math.abs(gain - uiGain) > 0.02f) {
+                uiGain = gain;
+                gainSeek.setProgress(Math.max(0, Math.min(25, Math.round((uiGain - 0.5f) * 10f))));
+                gainLabel.setText(String.format("ĐỘ NHẠY MIC (GAIN): %.1fx", uiGain));
+            }
+            if (changed) {
+                themeAppliedOnce = true;
+                applyTheme();
+                if (state == MicForegroundService.State.ERROR && !err.isEmpty()) {
+                    stateSub.setText(err);
+                }
             }
             levelMeter.setLevel(state == MicForegroundService.State.STREAMING ? rmsLevel : 0f);
         });

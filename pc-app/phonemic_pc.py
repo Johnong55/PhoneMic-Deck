@@ -210,14 +210,20 @@ def find_output_devices(monitor_speakers: bool):
 
 
 class AudioOutputEngine:
-    """Ultra-low-latency direct 48 kHz phone mic -> VB-Cable bridge (zero FX, zero GPU, minimal delay)."""
+    """Ultra-low-latency direct 48 kHz phone mic -> VB-Cable bridge (zero FX, zero GPU, zero crackling)."""
+
+    PRIME_FRAMES = 4       # 40 ms jitter cushion (absorbs USB/ADB jitter cleanly)
+    HIGH_WATER_FRAMES = 14 # 140 ms soft crossfade trim threshold (prevents clicky hard drops)
 
     def __init__(self, monitor_speakers=False, muted=False):
         self._lock = threading.Lock()
-        self._queue = collections.deque(maxlen=12)  # max 120 ms hard cap
+        self._buf_lock = threading.Lock()
+        self._queue = collections.deque(maxlen=24)
         self._residual = np.empty(0, dtype=np.float32)
         self._primed = False
         self._need_fadein = False
+        self.underflow_count = 0
+        self._last_underflow_log = 0.0
 
         self._stream = None
         self._in_sr = TARGET_SR
@@ -286,101 +292,146 @@ class AudioOutputEngine:
                 extra = sd.WasapiSettings(auto_convert=True) if "WASAPI" in api_name else None
 
                 for sr in rates:
-                    stream = None
-                    try:
-                        stream = sd.OutputStream(
-                            device=dev_idx,
-                            samplerate=sr,
-                            channels=out_ch,
-                            dtype="float32",
-                            blocksize=0,
-                            latency=0.025,
-                            extra_settings=extra,
-                            callback=self._output_callback,
-                        )
-                        stream.start()
-                        self._stream = stream
-                        self._out_sr = sr
-                        self._out_channels = out_ch
-                        self.output_label = label
-                        LOG.info("Mo OutputStream thanh cong: device=%s (%s) sr=%d ch=%d", dev_idx, api_name, sr, out_ch)
-                        return True
-                    except Exception as exc:
-                        if stream is not None:
-                            try:
-                                stream.close()
-                            except Exception:
-                                pass
-                        LOG.warning("Thu mo OutputStream device=%s (%s) sr=%d that bai: %s", dev_idx, api_name, sr, exc)
+                    for bs in (480, 0):
+                        stream = None
+                        try:
+                            stream = sd.OutputStream(
+                                device=dev_idx,
+                                samplerate=sr,
+                                channels=out_ch,
+                                dtype="float32",
+                                blocksize=bs,
+                                latency=0.05,
+                                extra_settings=extra,
+                                callback=self._output_callback,
+                            )
+                            stream.start()
+                            self._stream = stream
+                            self._out_sr = sr
+                            self._out_channels = out_ch
+                            self.output_label = label
+                            LOG.info(
+                                "Mo OutputStream thanh cong: device=%s (%s) sr=%d ch=%d bs=%d lat=50ms",
+                                dev_idx, api_name, sr, out_ch, bs,
+                            )
+                            return True
+                        except Exception as exc:
+                            if stream is not None:
+                                try:
+                                    stream.close()
+                                except Exception:
+                                    pass
+                            LOG.warning(
+                                "Thu mo OutputStream device=%s (%s) sr=%d bs=%d that bai: %s",
+                                dev_idx, api_name, sr, bs, exc,
+                            )
             LOG.error("Khong mo duoc OutputStream.")
             return False
 
     def start_phone_stream(self, in_sample_rate: int):
-        with self._lock:
-            self._in_sr = in_sample_rate
+        with self._buf_lock:
             self._queue.clear()
             self._residual = np.empty(0, dtype=np.float32)
             self._primed = False
             self._need_fadein = True
+            self.underflow_count = 0
+        with self._lock:
+            self._in_sr = in_sample_rate
             self.phone_streaming = True
         self.ensure_stream(in_sample_rate)
 
     def stop_phone_stream(self):
         with self._lock:
             self.phone_streaming = False
+            self._close_stream_locked()
+        with self._buf_lock:
             self._queue.clear()
             self._residual = np.empty(0, dtype=np.float32)
             self._primed = False
-            self._close_stream_locked()
 
     def push_pcm_float(self, mono_samples: np.ndarray, in_sr: int):
         if self._stream is None or self.muted:
             return
         chunk = resample_mono(mono_samples, in_sr, self._out_sr) if in_sr != self._out_sr else mono_samples
-        self._queue.append(chunk)
+        with self._buf_lock:
+            self._queue.append(chunk)
+            # Clock-drift guard: smoothly crossfade-merge the oldest 2 frames instead of hard-dropping!
+            if len(self._queue) > self.HIGH_WATER_FRAMES:
+                a = self._queue.popleft()
+                b = self._queue.popleft()
+                xf = min(64, len(a), len(b))
+                if xf > 0:
+                    w = np.linspace(0.0, 1.0, xf, dtype=np.float32)
+                    merged = a.copy()
+                    merged[-xf:] = a[-xf:] * (1.0 - w) + b[-xf:] * w
+                    self._queue.appendleft(merged)
+                else:
+                    self._queue.appendleft(b)
 
     def _output_callback(self, outdata, frames, time_info, status):
+        if status and getattr(status, "output_underflow", False):
+            self.underflow_count += 1
+            now = time.monotonic()
+            if now - self._last_underflow_log > 2.0:
+                self._last_underflow_log = now
+                LOG.warning("Output underflow (total=%d)", self.underflow_count)
+
         if self.muted or not self.phone_streaming:
-            while self._queue:
-                self._queue.popleft()
-            self._residual = np.empty(0, dtype=np.float32)
-            self._primed = False
-            self._need_fadein = True
+            with self._buf_lock:
+                self._queue.clear()
+                self._residual = np.empty(0, dtype=np.float32)
+                self._primed = False
+                self._need_fadein = True
             outdata.fill(0.0)
             return
 
-        if not self._primed:
-            if len(self._queue) >= 2:
-                self._primed = True
+        with self._buf_lock:
+            if not self._primed:
+                if len(self._queue) >= self.PRIME_FRAMES:
+                    self._primed = True
+                else:
+                    self._need_fadein = True
+                    outdata.fill(0.0)
+                    return
+
+            # Fast zero-concat path when chunk size matches exact callback frames (480)
+            if len(self._residual) == 0 and self._queue and len(self._queue[0]) == frames:
+                mono = self._queue.popleft().copy()
+                if self._need_fadein:
+                    n_fi = min(64, len(mono))
+                    mono[:n_fi] *= np.linspace(0.0, 1.0, n_fi, dtype=np.float32)
+                    self._need_fadein = False
             else:
-                self._need_fadein = True
-                outdata.fill(0.0)
-                return
+                buf = self._residual
+                while len(buf) < frames and self._queue:
+                    chunk = self._queue.popleft()
+                    buf = chunk if len(buf) == 0 else np.concatenate((buf, chunk))
 
-        buf = self._residual
-        while len(buf) < frames and self._queue:
-            chunk = self._queue.popleft()
-            buf = chunk if len(buf) == 0 else np.concatenate((buf, chunk))
+                if len(buf) >= frames:
+                    mono = buf[:frames].copy()
+                    self._residual = buf[frames:]
+                    if self._need_fadein:
+                        n_fi = min(64, len(mono))
+                        mono[:n_fi] *= np.linspace(0.0, 1.0, n_fi, dtype=np.float32)
+                        self._need_fadein = False
+                else:
+                    mono = np.zeros(frames, dtype=np.float32)
+                    if len(buf) > 0:
+                        tail = buf.copy()
+                        n_fo = min(64, len(tail))
+                        tail[-n_fo:] *= np.linspace(1.0, 0.0, n_fo, dtype=np.float32)
+                        mono[: len(tail)] = tail
+                    self._residual = np.empty(0, dtype=np.float32)
+                    self._primed = False
+                    self._need_fadein = True
 
-        if len(buf) >= frames:
-            mono = buf[:frames].copy()
-            self._residual = buf[frames:]
-            if self._need_fadein:
-                n_fi = min(64, len(mono))
-                mono[:n_fi] *= np.linspace(0.0, 1.0, n_fi, dtype=np.float32)
-                self._need_fadein = False
-        else:
-            mono = np.zeros(frames, dtype=np.float32)
-            if len(buf) > 0:
-                tail = buf.copy()
-                n_fo = min(64, len(tail))
-                tail[-n_fo:] *= np.linspace(1.0, 0.0, n_fo, dtype=np.float32)
-                mono[: len(tail)] = tail
-            self._residual = np.empty(0, dtype=np.float32)
-            self._primed = False
-            self._need_fadein = True
+        # Transparent soft-knee limiter above 0.88 prevents harsh digital clipping at high phone Gain
+        ax = np.abs(mono)
+        over = ax > 0.88
+        if np.any(over):
+            mono[over] = np.sign(mono[over]) * (0.88 + 0.11 * np.tanh((ax[over] - 0.88) / 0.11))
+        np.clip(mono, -0.99, 0.99, out=mono)
 
-        np.clip(mono, -1.0, 1.0, out=mono)
         if self._out_channels == 1:
             outdata[:, 0] = mono
         else:
@@ -532,6 +583,7 @@ class PhoneMicController:
 
     def _setup_adb_reverse(self, serial: str):
         rc, _, err = run_adb(self.adb_path, ["-s", serial, "reverse", f"tcp:{self.port}", f"tcp:{self.port}"])
+        run_adb(self.adb_path, ["-s", serial, "reverse", "--remove", "tcp:27191"], timeout=4)
         if rc == 0:
             LOG.info("Da thiet lap adb reverse tcp:%d cho %s", self.port, serial)
         else:
