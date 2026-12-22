@@ -1,10 +1,6 @@
 # Local driver & binaries
 vbcable/
 release/
-models/rvc/*.onnx
-models/rvc/*.part
-models/rvc/voices/*.onnx
-models/rvc/voices/*.part
 
 # Android build intermediates & binaries
 android-app/build/
