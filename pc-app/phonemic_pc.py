@@ -1,6 +1,7 @@
 import argparse
 import collections
 import ctypes
+import ctypes.wintypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import logging
@@ -60,6 +61,7 @@ DEFAULT_CONFIG = {
     "sfx_volume": 0.85,
     "monitor_sfx": True,
     "monitor_sfx_volume": 0.60,
+    "monitor_device": "",
     "voice_preset": "vn_girl",
     "voice_pitch": 5.0,
     "voice_formant": 1.15,
@@ -456,39 +458,153 @@ def find_output_devices(monitor_speakers: bool):
     return [], "discard", "Chưa cài VB-Cable (đang giữ im lặng tránh hú loa)"
 
 
-def find_local_monitor_devices():
+def _matches_audio_name(dev_name: str, target: str) -> bool:
+    a = (dev_name or "").strip().lower()
+    b = (target or "").strip().lower()
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    if len(a) >= 12 and len(b) >= 12:
+        if a.startswith(b) or b.startswith(a):
+            return True
+    return False
+
+
+def get_windows_default_output_sig():
+    """Read live Windows default multimedia output device name & count via WinMM."""
+    try:
+        winmm = ctypes.windll.winmm
+        WAVE_MAPPER = 0xFFFFFFFF
+        DRVM_MAPPER_PREFERRED_GET = 0x2015
+
+        class WAVEOUTCAPSW(ctypes.Structure):
+            _fields_ = [
+                ("wMid", ctypes.wintypes.WORD),
+                ("wPid", ctypes.wintypes.WORD),
+                ("vDriverVersion", ctypes.wintypes.UINT),
+                ("szPname", ctypes.wintypes.WCHAR * 32),
+                ("dwFormats", ctypes.wintypes.DWORD),
+                ("wChannels", ctypes.wintypes.WORD),
+                ("wReserved1", ctypes.wintypes.WORD),
+                ("dwSupport", ctypes.wintypes.DWORD),
+            ]
+
+        dev_id = ctypes.wintypes.DWORD(0)
+        flags = ctypes.wintypes.DWORD(0)
+        res = winmm.waveOutMessage(
+            ctypes.wintypes.HANDLE(WAVE_MAPPER),
+            DRVM_MAPPER_PREFERRED_GET,
+            ctypes.byref(dev_id),
+            ctypes.byref(flags),
+        )
+        num_devs = int(winmm.waveOutGetNumDevs())
+        if res != 0 or dev_id.value == WAVE_MAPPER:
+            return ("", num_devs)
+        caps = WAVEOUTCAPSW()
+        if winmm.waveOutGetDevCapsW(dev_id.value, ctypes.byref(caps), ctypes.sizeof(caps)) == 0:
+            return (caps.szPname.strip(), num_devs)
+        return ("", num_devs)
+    except Exception:
+        return ("", 0)
+
+
+def list_monitor_output_names():
     try:
         devices = sd.query_devices()
         hostapis = sd.query_hostapis()
     except Exception:
         return []
 
+    api_priority = {"Windows DirectSound": 0, "Windows WASAPI": 1, "MME": 2}
+    rows = []
+    for dev in devices:
+        if dev.get("max_output_channels", 0) <= 0:
+            continue
+        name = (dev.get("name") or "").strip()
+        nl = name.lower()
+        if not name or "cable" in nl:
+            continue
+        if "primary sound driver" in nl or "microsoft sound mapper" in nl:
+            continue
+        api_name = hostapis[dev["hostapi"]]["name"]
+        if api_name not in api_priority:
+            continue
+        rows.append((api_priority[api_name], name))
+
+    rows.sort(key=lambda x: x[0])
+    seen_prefixes = set()
+    result = []
+    for _, name in rows:
+        key = name.lower()[:31]
+        if key in seen_prefixes:
+            continue
+        seen_prefixes.add(key)
+        result.append(name)
+    return result
+
+
+def find_local_monitor_devices(preferred_name: str = ""):
+    try:
+        devices = sd.query_devices()
+        hostapis = sd.query_hostapis()
+    except Exception:
+        return []
+
+    api_priority = {"Windows DirectSound": 0, "Windows WASAPI": 1, "MME": 2}
+    non_cable = []
+    for idx, dev in enumerate(devices):
+        if dev.get("max_output_channels", 0) <= 0:
+            continue
+        name = (dev.get("name") or "").strip()
+        nl = name.lower()
+        if "cable" in nl:
+            continue
+        api_name = hostapis[dev["hostapi"]]["name"]
+        if api_name not in api_priority:
+            continue
+        non_cable.append((api_priority[api_name], idx, api_name, name))
+    non_cable.sort(key=lambda x: (x[0], x[1]))
+
     candidates = []
     seen = set()
+
+    def _add(idx, api_name, name):
+        if idx not in seen:
+            seen.add(idx)
+            candidates.append((idx, api_name, name))
+
+    pref = (preferred_name or "").strip()
+    if pref and pref.lower() != "auto":
+        for _, idx, api_name, name in non_cable:
+            if _matches_audio_name(name, pref):
+                _add(idx, api_name, name)
+
+    win_def_name, _ = get_windows_default_output_sig()
+    if win_def_name and "cable" not in win_def_name.lower():
+        for _, idx, api_name, name in non_cable:
+            if _matches_audio_name(name, win_def_name):
+                _add(idx, api_name, name)
+
     try:
         default_out = sd.default.device[1]
         if default_out is not None and default_out >= 0:
             dev = devices[default_out]
-            if dev.get("max_output_channels", 0) > 0 and "cable" not in dev.get("name", "").lower():
+            name = (dev.get("name") or "").strip()
+            if dev.get("max_output_channels", 0) > 0 and "cable" not in name.lower():
                 api_name = hostapis[dev["hostapi"]]["name"]
-                candidates.append((default_out, api_name, dev["name"]))
-                seen.add(default_out)
+                _add(default_out, api_name, name)
     except Exception:
         pass
 
-    api_priority = {"Windows DirectSound": 0, "MME": 1, "Windows WASAPI": 2}
-    extras = []
-    for idx, dev in enumerate(devices):
-        if idx in seen:
-            continue
-        name = dev.get("name", "")
-        if dev.get("max_output_channels", 0) > 0 and "cable" not in name.lower():
-            api_name = hostapis[dev["hostapi"]]["name"]
-            if api_name in api_priority:
-                extras.append((api_priority[api_name], idx, api_name, name))
-    extras.sort(key=lambda x: x[0])
-    for _, idx, api_name, name in extras:
-        candidates.append((idx, api_name, name))
+    for _, idx, api_name, name in non_cable:
+        nl = name.lower()
+        if "primary sound driver" in nl or "microsoft sound mapper" in nl:
+            _add(idx, api_name, name)
+
+    for _, idx, api_name, name in non_cable:
+        _add(idx, api_name, name)
+
     return candidates
 
 
@@ -510,6 +626,7 @@ class AudioOutputEngine:
         sfx_volume=0.85,
         monitor_sfx=True,
         monitor_sfx_volume=0.60,
+        monitor_device_name="",
         voice_preset="vn_girl",
         voice_pitch=None,
         voice_formant=None,
@@ -559,6 +676,10 @@ class AudioOutputEngine:
         self.monitor_sfx = bool(monitor_sfx)
         self.monitor_sfx_volume = float(monitor_sfx_volume)
         self.monitor_voice = bool(monitor_voice)
+        self.monitor_device_name = "" if (not monitor_device_name or str(monitor_device_name).lower() == "auto") else str(monitor_device_name)
+        self.monitor_output_label = "Chưa mở"
+        self._mon_device_list = []
+        self._last_win_default_sig = get_windows_default_output_sig()
         self.refresh_devices()
 
     def refresh_devices(self, reinit_portaudio=False):
@@ -576,13 +697,34 @@ class AudioOutputEngine:
             self._device_idx = candidates[0][0] if candidates else None
             self.output_mode = mode
             self.output_label = label
-            self._mon_candidates = find_local_monitor_devices()
+            self._mon_candidates = find_local_monitor_devices(self.monitor_device_name)
+            self._mon_device_list = list_monitor_output_names()
+            self._last_win_default_sig = get_windows_default_output_sig()
+            if not (self.monitor_sfx or self.monitor_voice):
+                self.monitor_output_label = "Đang tắt"
             LOG.info("Thiet bi dau ra am thanh: [%s] %s", mode, label)
 
         if self.output_mode == "vbcable" or self.phone_streaming:
             self.ensure_primary_stream(TARGET_SR)
         if self.monitor_sfx or self.monitor_voice:
             self.ensure_monitor_stream()
+
+    def set_monitor_device(self, device_name: str):
+        val = (device_name or "").strip()
+        self.monitor_device_name = "" if (not val or val.lower() == "auto") else val
+        self.refresh_devices(reinit_portaudio=True)
+
+    def get_monitor_devices_list(self):
+        return list(self._mon_device_list)
+
+    def check_default_output_changed(self) -> bool:
+        sig = get_windows_default_output_sig()
+        if sig[0] and sig != self._last_win_default_sig:
+            self._last_win_default_sig = sig
+            LOG.info("Phat hien thay doi thiet bi am thanh Windows (%s, devs=%d) -> lam moi Monitor...", sig[0], sig[1])
+            self.refresh_devices(reinit_portaudio=True)
+            return True
+        return False
 
     def set_monitor_speakers(self, enabled: bool):
         self.monitor_speakers = enabled
@@ -698,7 +840,8 @@ class AudioOutputEngine:
             self._mon_stream = stream
             self._mon_sr = sr
             self._mon_channels = out_ch
-            LOG.info("Mo Monitor SFX thanh cong: device=%s (%s) sr=%d ch=%d", dev_idx, api_name, sr, out_ch)
+            self.monitor_output_label = f"{label} ({api_name})"
+            LOG.info("Mo Monitor SFX thanh cong: device=%s [%s] (%s) sr=%d ch=%d", dev_idx, label, api_name, sr, out_ch)
             return True
 
     def start_phone_stream(self, in_sample_rate: int):
@@ -746,6 +889,7 @@ class AudioOutputEngine:
             except Exception:
                 pass
             self._mon_stream = None
+        self.monitor_output_label = "Đang tắt"
 
     def play_sfx(self, pad_id: str) -> bool:
         samples = self.soundboard.get_samples(pad_id)
@@ -961,6 +1105,7 @@ WEB_DECK_HTML = """<!DOCTYPE html>
   button, .upload-btn { border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; font-weight: 700; font-size: 12px; cursor: pointer; color: var(--ink); background: var(--card); transition: transform .08s; }
   button:active { transform: scale(0.96); }
   button.inv { background: var(--inv-bg); color: var(--inv-ink); border-color: var(--inv-bg); }
+  select { background: var(--bg); color: var(--ink); border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; font-size: 12px; font-weight: 600; max-width: 280px; }
   .bar { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; justify-content: space-between; background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 10px 14px; margin-bottom: 14px; font-size: 13px; color: var(--ink); }
   .section-title { font-size: 11px; font-weight: 800; letter-spacing: 0.08em; color: var(--muted); border-bottom: 1px solid var(--border); padding-bottom: 5px; margin: 16px 0 10px; text-transform: uppercase; }
   .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
@@ -993,6 +1138,9 @@ WEB_DECK_HTML = """<!DOCTYPE html>
   <div class="bar">
     <label>Âm lượng SFX (Mic): <input id="sfxVol" type="range" min="0" max="150" value="85" oninput="pushSettings()" /> <span id="sfxVolTxt">85%</span></label>
     <label><input id="monChk" type="checkbox" checked onchange="pushSettings()" /> Nghe SFX trên tai nghe PC</label>
+    <label>Tai nghe / Loa Monitor: <select id="monDevSel" onchange="pushMonitorDevice()"></select></label>
+    <button onclick="refreshAudioDevices()">↻ Quét thiết bị</button>
+    <span id="monActiveTxt" style="font-size:11px;color:var(--muted)"></span>
   </div>
 
   <div class="section-title">VOICE CHANGER (ĐỔI GIỌNG LIVE — TIẾNG VIỆT)</div>
@@ -1032,6 +1180,7 @@ WEB_DECK_HTML = """<!DOCTYPE html>
 <script>
 let stateData = null;
 let voiceDragTimer = null;
+let lastMonOptsSig = '';
 if (localStorage.getItem('pm_light') === '1') {
   document.body.classList.add('light');
 }
@@ -1061,6 +1210,31 @@ async function fetchState() {
     document.getElementById('sfxVol').value = volPct;
     document.getElementById('sfxVolTxt').textContent = volPct + '%';
     document.getElementById('monChk').checked = !!stateData.monitor_sfx;
+    const monActiveEl = document.getElementById('monActiveTxt');
+    if (monActiveEl) {
+      monActiveEl.textContent = stateData.monitor_output_label ? ('Đang xuất: ' + stateData.monitor_output_label) : '';
+    }
+    const monSel = document.getElementById('monDevSel');
+    if (monSel) {
+      const devs = stateData.monitor_devices || [];
+      const curDev = stateData.monitor_device || '';
+      const optsSig = JSON.stringify([devs, curDev]);
+      if (optsSig !== lastMonOptsSig) {
+        lastMonOptsSig = optsSig;
+        monSel.innerHTML = '';
+        const autoOpt = document.createElement('option');
+        autoOpt.value = '';
+        autoOpt.textContent = 'Tự động (theo thiết bị mặc định Windows)';
+        monSel.appendChild(autoOpt);
+        for (const d of devs) {
+          const opt = document.createElement('option');
+          opt.value = d;
+          opt.textContent = d;
+          monSel.appendChild(opt);
+        }
+        monSel.value = curDev;
+      }
+    }
     if (!voiceDragTimer) {
       const pitchVal = Number(stateData.voice_pitch || 0);
       const formantVal = Number(stateData.voice_formant || 1.0);
@@ -1237,6 +1411,22 @@ async function pushSettings() {
   });
 }
 
+async function pushMonitorDevice() {
+  const sel = document.getElementById('monDevSel');
+  if (!sel) return;
+  await fetch('/api/settings', {
+    method: 'POST',
+    headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ monitor_device: sel.value })
+  });
+  fetchState();
+}
+
+async function refreshAudioDevices() {
+  await fetch('/api/refresh_audio', { method: 'POST' });
+  fetchState();
+}
+
 async function uploadFile(input) {
   const file = input.files[0];
   if (!file) return;
@@ -1348,6 +1538,15 @@ def make_control_handler(controller):
                 self._send_json(200, {"ok": True})
                 return
 
+            if parsed.path == "/api/refresh_audio":
+                controller.audio.refresh_devices(reinit_portaudio=True)
+                self._send_json(200, {
+                    "ok": True,
+                    "monitor_output_label": controller.audio.monitor_output_label,
+                    "monitor_devices": controller.audio.get_monitor_devices_list(),
+                })
+                return
+
             if parsed.path == "/api/voice":
                 raw = self._read_body()
                 try:
@@ -1422,6 +1621,7 @@ class PhoneMicController:
             sfx_volume=float(cfg.get("sfx_volume", 0.85)),
             monitor_sfx=monitor_sfx,
             monitor_sfx_volume=float(cfg.get("monitor_sfx_volume", 0.60)),
+            monitor_device_name=str(cfg.get("monitor_device", "")),
             voice_preset=str(cfg.get("voice_preset", "vn_girl")),
             voice_pitch=cfg.get("voice_pitch", 5.0),
             voice_formant=cfg.get("voice_formant", 1.15),
@@ -1479,6 +1679,9 @@ class PhoneMicController:
             "sfx_volume": self.audio.sfx_volume,
             "monitor_sfx": self.audio.monitor_sfx,
             "monitor_sfx_volume": self.audio.monitor_sfx_volume,
+            "monitor_device": self.audio.monitor_device_name,
+            "monitor_output_label": self.audio.monitor_output_label,
+            "monitor_devices": self.audio.get_monitor_devices_list(),
             "playing_ids": self.audio.get_playing_ids(),
             "voice_preset": vst["preset"],
             "voice_pitch": vst["pitch"],
@@ -1580,6 +1783,12 @@ class PhoneMicController:
             mv = max(0.0, min(1.5, float(data["monitor_sfx_volume"])))
             self.cfg["monitor_sfx_volume"] = mv
             self.audio.set_monitor_sfx_volume(mv)
+        if "monitor_device" in data:
+            md = str(data.get("monitor_device") or "").strip()
+            if md.lower() == "auto":
+                md = ""
+            self.cfg["monitor_device"] = md
+            self.audio.set_monitor_device(md)
         save_config(self.cfg)
         self._notify_ui()
 
@@ -1771,6 +1980,9 @@ class PhoneMicController:
                 if changed:
                     self._notify_ui()
 
+            if self.audio.check_default_output_changed():
+                self._notify_ui()
+
             self.stop_event.wait(1.5)
 
 
@@ -1817,6 +2029,9 @@ def run_tray_app():
     def current_output_text(_item=None):
         return f"Đầu ra: {controller.audio.output_label}"
 
+    def current_monitor_text(_item=None):
+        return f"Nghe thử (Monitor): {controller.audio.monitor_output_label}"
+
     def refresh_icon():
         ic = icon_holder.get("icon")
         if ic is None:
@@ -1828,7 +2043,7 @@ def run_tray_app():
         else:
             color = "#64748B"
         ic.icon = draw_tray_icon(color)
-        ic.title = f"PhoneMic Deck PC\n{current_status_text()}\n{current_output_text()}"
+        ic.title = f"PhoneMic Deck PC\n{current_status_text()}\n{current_output_text()}\n{current_monitor_text()}"
         ic.update_menu()
 
     controller.set_on_change(refresh_icon)
@@ -1930,6 +2145,7 @@ def run_tray_app():
     menu = pystray.Menu(
         pystray.MenuItem(current_status_text, None, enabled=False),
         pystray.MenuItem(current_output_text, None, enabled=False),
+        pystray.MenuItem(current_monitor_text, None, enabled=False),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("Mở Stream Deck (Web UI)", on_open_web_deck, default=True),
         pystray.MenuItem("Đổi giọng (Voice Changer)", voice_submenu),
