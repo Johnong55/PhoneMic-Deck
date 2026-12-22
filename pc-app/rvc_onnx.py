@@ -103,12 +103,12 @@ def list_rvc_voices() -> list:
 def is_rvc_available() -> bool:
     if not HAS_ORT:
         return False
-    if not (os.path.isfile(CONTENTVEC_PATH) and os.path.isfile(RMVPE_PATH)):
+    if not os.path.isfile(CONTENTVEC_PATH):
         return False
     return len(list_rvc_voices()) > 0
 
 
-def _create_ort_session(path: str, prefer_dml: bool = True):
+def _create_ort_session(path: str, prefer_dml: bool = True, cpu_threads: int = 6):
     if not HAS_ORT:
         raise RuntimeError("Chưa cài onnxruntime-directml")
     avail = ort.get_available_providers()
@@ -124,6 +124,8 @@ def _create_ort_session(path: str, prefer_dml: bool = True):
             so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
             so.enable_mem_pattern = False
             so.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+            if prov == "CPUExecutionProvider":
+                so.intra_op_num_threads = max(1, int(cpu_threads))
             so.log_severity_level = 3
             sess = ort.InferenceSession(path, sess_options=so, providers=[prov])
             active = sess.get_providers()[0] if sess.get_providers() else prov
@@ -166,6 +168,127 @@ def _resample_audio(audio: np.ndarray, src_sr: int, dst_sr: int) -> np.ndarray:
     return out.astype(np.float32, copy=False)
 
 
+def extract_yin_f0_16k(
+    audio_16k: np.ndarray,
+    target_frames: int,
+    sr: int = 16000,
+    frame_len: int = 480,
+    step: int = 160,
+    fmin: float = 65.0,
+    fmax: float = 380.0,
+    cmnd_thresh: float = 0.24,
+    speaker_f0_ema: float = 0.0,
+) -> tuple:
+    """
+    Ultra-fast vectorized YIN F0 detector at 16 kHz (~1.5 ms per 320 ms window).
+    Strictly gates unvoiced consonants (s, x, kh, ph, th) & breath to 0 Hz and
+    prevents octave jumps while preserving Vietnamese 6-tone contours & glottal breaks.
+    """
+    x = audio_16k.astype(np.float32, copy=False)
+    need_len = (target_frames - 1) * step + frame_len
+    if len(x) < need_len:
+        pad_left = frame_len // 2
+        pad_right = max(0, need_len - len(x) - pad_left)
+        x = np.pad(x, (pad_left, pad_right), mode="constant")
+
+    tau_min = max(2, int(sr / fmax))
+    tau_max = min(frame_len // 2, int(sr / fmin))
+    w_len = frame_len - tau_max
+    if w_len < 64:
+        return np.zeros(target_frames, dtype=np.float32), speaker_f0_ema
+
+    # Build frame matrix (target_frames, frame_len)
+    idx = np.arange(frame_len)[None, :] + (np.arange(target_frames) * step)[:, None]
+    idx = np.clip(idx, 0, len(x) - 1)
+    frames = x[idx]  # (T, frame_len)
+
+    # Energy & ZCR unvoiced gate (s, x, kh, ph, th have high ZCR + lower low-band periodicity)
+    rms = np.sqrt(np.mean(frames * frames, axis=1) + 1e-12)
+    zcr = np.mean(frames[:, :-1] * frames[:, 1:] < 0.0, axis=1)
+    cand_voiced = (rms > 0.008) & (zcr < 0.28)
+
+    f0 = np.zeros(target_frames, dtype=np.float32)
+    if not np.any(cand_voiced):
+        return f0, speaker_f0_ema
+
+    # Vectorized difference function via FFT autocorrelation
+    v_frames = frames[cand_voiced]  # (M, frame_len)
+    n_fft = 1
+    while n_fft < 2 * frame_len:
+        n_fft *= 2
+    x0 = v_frames[:, :w_len]
+    spec_f = np.fft.rfft(v_frames, n=n_fft, axis=1)
+    spec_x = np.fft.rfft(x0, n=n_fft, axis=1)
+    r = np.fft.irfft(spec_f * np.conj(spec_x), n=n_fft, axis=1)[:, : tau_max + 1]
+
+    e0 = np.sum(x0 * x0, axis=1, keepdims=True)
+    csum = np.concatenate([np.zeros((len(v_frames), 1), dtype=np.float32), np.cumsum(v_frames * v_frames, axis=1)], axis=1)
+    taus = np.arange(tau_max + 1)
+    e_tau = csum[:, taus + w_len] - csum[:, taus]
+    d = np.maximum(0.0, e0 + e_tau - 2.0 * r)
+    d[:, 0] = 0.0
+
+    cum_d = np.cumsum(d[:, 1:], axis=1)
+    cmnd = np.ones_like(d)
+    cmnd[:, 1:] = d[:, 1:] * np.arange(1, tau_max + 1)[None, :] / (cum_d + 1e-12)
+
+    sub = cmnd[:, tau_min : tau_max + 1]
+    min_vals = np.min(sub, axis=1)
+    local_f0 = np.zeros(len(v_frames), dtype=np.float32)
+
+    for i in range(len(v_frames)):
+        if min_vals[i] > cmnd_thresh:
+            continue
+        row = sub[i]
+        hits = np.where(row < cmnd_thresh)[0]
+        if len(hits) > 0:
+            k = int(hits[0])
+            while k + 1 < len(row) and row[k + 1] < row[k]:
+                k += 1
+        else:
+            k = int(np.argmin(row))
+        tau = tau_min + k
+        # Parabolic interpolation around tau
+        if 1 <= tau < tau_max:
+            y0, y1, y2 = cmnd[i, tau - 1], cmnd[i, tau], cmnd[i, tau + 1]
+            denom = y0 - 2.0 * y1 + y2
+            if abs(denom) > 1e-9:
+                delta = 0.5 * (y0 - y2) / denom
+                tau_f = float(tau) + float(np.clip(delta, -0.5, 0.5))
+            else:
+                tau_f = float(tau)
+        else:
+            tau_f = float(tau)
+        hz = sr / max(tau_f, 1.0)
+        if fmin <= hz <= fmax:
+            local_f0[i] = hz
+
+    f0[cand_voiced] = local_f0
+
+    # Octave-jump guard using speaker F0 EMA
+    ema = float(speaker_f0_ema)
+    for t in range(target_frames):
+        v = float(f0[t])
+        if v <= 0.0:
+            continue
+        if ema > 40.0:
+            if v > 1.85 * ema and (v * 0.5) >= fmin:
+                v *= 0.5
+            elif v < 0.54 * ema and (v * 2.0) <= fmax:
+                v *= 2.0
+            ema = 0.90 * ema + 0.10 * v
+        else:
+            ema = v
+        f0[t] = v
+
+    # Very light 3-tap smoothing strictly inside contiguous voiced runs (preserves thanh nga/nang breaks!)
+    out_f0 = f0.copy()
+    for t in range(1, target_frames - 1):
+        if f0[t - 1] > 0.0 and f0[t] > 0.0 and f0[t + 1] > 0.0:
+            out_f0[t] = 0.2 * f0[t - 1] + 0.6 * f0[t] + 0.2 * f0[t + 1]
+    return out_f0, ema
+
+
 class RmvpeOnnx:
     def __init__(self, model_path: str, prefer_dml: bool = True):
         self.sess, self.provider = _create_ort_session(model_path, prefer_dml=prefer_dml)
@@ -181,7 +304,7 @@ class RmvpeOnnx:
         self.n_fft = 1024
         self.hop = 160
         self.sr = 16000
-        self.window = np.hanning(self.n_fft + 1)[:-1].astype(np.float32)  # periodic Hann
+        self.window = np.hanning(self.n_fft + 1)[:-1].astype(np.float32)
         self.mel_basis = _build_slaney_htk_mel_filterbank(
             sr=self.sr, n_fft=self.n_fft, n_mels=128, fmin=30.0, fmax=8000.0
         )
@@ -196,13 +319,12 @@ class RmvpeOnnx:
         n_frames = 1 + (len(x) - self.n_fft) // self.hop
         strides = (x.strides[0] * self.hop, x.strides[0])
         frames = np.lib.stride_tricks.as_strided(x, shape=(n_frames, self.n_fft), strides=strides)
-        spec = np.abs(np.fft.rfft(frames * self.window, n=self.n_fft, axis=-1))  # magnitude
-        mel = np.dot(spec, self.mel_basis.T)  # (n_frames, 128)
+        spec = np.abs(np.fft.rfft(frames * self.window, n=self.n_fft, axis=-1))
+        mel = np.dot(spec, self.mel_basis.T)
         log_mel = np.log(np.clip(mel, 1e-5, None)).astype(np.float32)
         return log_mel, n_frames
 
     def _decode_salience(self, hidden: np.ndarray, threshold: float = 0.03) -> np.ndarray:
-        # hidden: (T, 360)
         t_len = hidden.shape[0]
         f0 = np.zeros(t_len, dtype=np.float32)
         centers = np.argmax(hidden, axis=1)
@@ -210,7 +332,7 @@ class RmvpeOnnx:
         padded_h = np.pad(hidden, ((0, 0), (4, 4)), mode="constant")
         padded_c = np.pad(_CENTS_MAPPING, (4, 4), mode="constant")
 
-        local_idx = centers[:, None] + 4 + idx_grid  # (T, 9)
+        local_idx = centers[:, None] + 4 + idx_grid
         rows = np.arange(t_len)[:, None]
         local_sal = padded_h[rows, local_idx]
         local_cents = padded_c[local_idx]
@@ -234,10 +356,7 @@ class RmvpeOnnx:
             pad_frames = (32 - (n_frames % 32)) % 32
             if pad_frames > 0:
                 log_mel = np.pad(log_mel, ((0, pad_frames), (0, 0)), mode="constant")
-            if self.mel_first:
-                mel_in = log_mel.T[None, :, :]  # (1, 128, T_pad)
-            else:
-                mel_in = log_mel[None, :, :]  # (1, T_pad, 128)
+            mel_in = log_mel.T[None, :, :] if self.mel_first else log_mel[None, :, :]
             sal = self.sess.run([self.out_name], {self.in_name: mel_in})[0]
             if sal.ndim == 3:
                 sal = sal[0]
@@ -254,8 +373,9 @@ class RmvpeOnnx:
 
 
 class ContentVecOnnx:
-    def __init__(self, model_path: str, prefer_dml: bool = True):
-        self.sess, self.provider = _create_ort_session(model_path, prefer_dml=prefer_dml)
+    def __init__(self, model_path: str, prefer_dml: bool = False, cpu_threads: int = 6):
+        # FP32 ContentVec on Zen 4 CPU (~42 ms) avoids GPU contention with DirectML RVC generator!
+        self.sess, self.provider = _create_ort_session(model_path, prefer_dml=prefer_dml, cpu_threads=cpu_threads)
         inps = self.sess.get_inputs()
         self.in_name = inps[0].name
         self.in_shape = list(inps[0].shape)
@@ -265,26 +385,20 @@ class ContentVecOnnx:
 
     def extract_features(self, audio_16k: np.ndarray, target_frames: int) -> np.ndarray:
         x = audio_16k.astype(np.float32, copy=False)
-        # Pad slightly so Conv1d produces >= ceil(target_frames/2) frames without losing edges
         min_samples = max(len(x), target_frames * 160)
         if len(x) < min_samples:
             x = np.pad(x, (0, min_samples - len(x)), mode="constant")
-        if self.is_3d:
-            feed = {self.in_name: x[None, None, :]}
-        else:
-            feed = {self.in_name: x[None, :]}
+        feed = {self.in_name: x[None, None, :] if self.is_3d else x[None, :]}
         if self.mask_name is not None:
             feed[self.mask_name] = np.ones((1, len(x)), dtype=np.int64)
-        feats = self.sess.run([self.out_name], feed)[0]  # (1, T_50hz, 768) or (1, 768, T_50hz)
+        feats = self.sess.run([self.out_name], feed)[0]
         if feats.ndim == 3 and feats.shape[-1] != 768 and feats.shape[1] == 768:
             feats = np.transpose(feats, (0, 2, 1))
-        # Upsample 50 Hz -> 100 Hz (RVC v2 standard)
         feats = np.repeat(feats, 2, axis=1)
         cur_t = feats.shape[1]
         if cur_t < target_frames:
-            pad_t = target_frames - cur_t
             last = feats[:, -1:, :]
-            feats = np.concatenate([feats, np.repeat(last, pad_t, axis=1)], axis=1)
+            feats = np.concatenate([feats, np.repeat(last, target_frames - cur_t, axis=1)], axis=1)
         elif cur_t > target_frames:
             feats = feats[:, :target_frames, :]
         return feats.astype(np.float32, copy=False)
@@ -355,19 +469,31 @@ def f0_to_coarse_pitch(f0_hz: np.ndarray, f0_up_key: float) -> tuple:
 
 
 class RvcRealtimeEngine:
+    """
+    Ultra-low-latency hybrid RVC v2 streaming engine:
+      - ContentVec FP32 on Zen 4 CPU (~42 ms)
+      - Vectorized YIN F0 (~1.5 ms, default) or RMVPE ONNX (optional)
+      - RVC v2 FP16 generator exclusively on AMD Radeon 780M DirectML (~122 ms at fixed T=32!)
+    Total window is FIXED at 320 ms (T=32 frames) so DirectML NEVER reallocates dynamic shapes.
+    Silence produces ZERO stale FIFO backlog for instant speech onset.
+    """
+
     IN_SR = 48000
     PROC_SR = 16000
-    SOLA_MS = 25
-    SOLA_SEARCH_MS = 15
+    FIXED_T = 32          # 320 ms fixed window (zero DirectML realloc!)
+    TOTAL_MS = 320
+    SOLA_MS = 20
+    SOLA_SEARCH_MS = 10
 
-    def __init__(self, voice_id: str = "tsukuyomi", pitch: float = 11.0, block_ms: int = 360):
+    def __init__(self, voice_id: str = "tsukuyomi", pitch: float = 11.0, block_ms: int = 200, f0_method: str = "yin"):
         self._lock = threading.Lock()
         self._infer_lock = threading.Lock()
         self.voice_id = voice_id
         self.pitch = float(pitch)
-        self.block_ms = int(block_ms)
-        self.total_ms = 640  # Fixed 64-frame window keeps Radeon 780M DirectML fast (~327 ms, zero realloc!)
-        self.extra_ms = max(160, self.total_ms - self.block_ms)
+        self.block_ms = max(140, min(260, int(block_ms)))
+        self.f0_method = "rmvpe" if str(f0_method).lower() == "rmvpe" else "yin"
+        self.total_ms = self.TOTAL_MS
+        self.extra_ms = self.TOTAL_MS - self.block_ms
 
         self._contentvec = None
         self._rmvpe = None
@@ -378,17 +504,19 @@ class RvcRealtimeEngine:
         self._load_error = ""
         self._provider = "unloaded"
         self._infer_ms_ema = 0.0
+        self._speaker_f0_ema = 0.0
+        self._was_voiced = False
 
         self._hp_sos = butter(2, 90.0, btype="highpass", fs=self.IN_SR, output="sos")
         self._hp_zi = np.zeros((self._hp_sos.shape[0], 2), dtype=np.float64)
 
         self._update_geometry_locked()
 
-        # Non-blocking streaming worker state
+        # Non-blocking streaming worker state (maxlen=1 -> always freshest block, never stacks lag!)
         self._in_ring = np.zeros(self._total_samples_48k, dtype=np.float32)
         self._in_pending = np.empty(0, dtype=np.float32)
         self._in_cond = threading.Condition()
-        self._job_queue = collections.deque(maxlen=3)
+        self._job_queue = collections.deque(maxlen=1)
         self._out_fifo = np.empty(0, dtype=np.float32)
         self._out_lock = threading.Lock()
         self._sola_tail = np.zeros(self._sola_samples_48k, dtype=np.float32)
@@ -396,14 +524,13 @@ class RvcRealtimeEngine:
         self._worker_thread = None
 
     def _update_geometry_locked(self):
-        # Keep total window fixed at 640 ms (64 frames, exact multiple of 32) for fast DirectML
-        self.block_ms = max(240, min(480, int(self.block_ms)))
-        self.total_ms = 640 if self.block_ms <= 440 else 960
-        self.extra_ms = self.total_ms - self.block_ms
-        self._total_frames = self.total_ms // 10
+        self.block_ms = max(140, min(260, int(self.block_ms)))
+        self.total_ms = self.TOTAL_MS
+        self.extra_ms = self.TOTAL_MS - self.block_ms
+        self._total_frames = self.FIXED_T
         self._block_samples_48k = int(self.IN_SR * self.block_ms / 1000)
         self._total_samples_48k = int(self.IN_SR * self.total_ms / 1000)
-        self._total_samples_16k = self._total_frames * 160
+        self._total_samples_16k = self.FIXED_T * 160  # 5120 samples
         self._sola_samples_48k = int(self.IN_SR * self.SOLA_MS / 1000)
         self._sola_search_48k = int(self.IN_SR * self.SOLA_SEARCH_MS / 1000)
         self._fade_in = np.linspace(0.0, 1.0, self._sola_samples_48k, dtype=np.float32)
@@ -430,6 +557,12 @@ class RvcRealtimeEngine:
                 return v
         return voices[0]
 
+    def _ensure_rmvpe_locked(self):
+        if self._rmvpe is None and os.path.isfile(RMVPE_PATH):
+            LOG.info("RVC: Dang nap RMVPE ONNX (lazy)...")
+            # Run RMVPE on CPU so Radeon 780M stays dedicated to RVC generator (zero GPU contention!)
+            self._rmvpe = RmvpeOnnx(RMVPE_PATH, prefer_dml=False)
+
     def ensure_loaded(self, voice_id: str = None) -> bool:
         if not is_rvc_available():
             self._load_error = "Thiếu model RVC ONNX hoặc onnxruntime-directml"
@@ -438,35 +571,39 @@ class RvcRealtimeEngine:
         target_id = voice_id or self.voice_id
         with self._infer_lock:
             if self._ready and self._loaded_voice_id == target_id and self._voice_model is not None:
+                if self.f0_method == "rmvpe":
+                    self._ensure_rmvpe_locked()
                 return True
             self._loading = True
             self._load_error = ""
             try:
                 if self._contentvec is None:
-                    LOG.info("RVC: Dang nap ContentVec ONNX (DirectML)...")
-                    self._contentvec = ContentVecOnnx(CONTENTVEC_PATH, prefer_dml=True)
-                if self._rmvpe is None:
-                    LOG.info("RVC: Dang nap RMVPE ONNX (DirectML)...")
-                    self._rmvpe = RmvpeOnnx(RMVPE_PATH, prefer_dml=True)
+                    LOG.info("RVC: Dang nap ContentVec FP32 (CPU Zen4)...")
+                    self._contentvec = ContentVecOnnx(CONTENTVEC_PATH, prefer_dml=False, cpu_threads=6)
+                if self.f0_method == "rmvpe":
+                    self._ensure_rmvpe_locked()
 
                 meta = self._find_voice_meta(target_id)
                 if meta is None:
                     raise RuntimeError("Không tìm thấy file .onnx giọng nữ trong models/rvc/voices/")
                 if self._voice_model is None or self._loaded_voice_id != meta["id"]:
-                    LOG.info("RVC: Dang nap giong %s (%s)...", meta["label"], meta["filename"])
+                    LOG.info("RVC: Dang nap giong %s (%s) tren GPU DirectML...", meta["label"], meta["filename"])
                     self._voice_model = RvcVoiceModelOnnx(
                         meta["path"], sample_rate=meta["sample_rate"], prefer_dml=True
                     )
                     self._loaded_voice_id = meta["id"]
                     self.voice_id = meta["id"]
 
-                self._provider = self._voice_model.provider
-                # Warmup DirectML shader cache once with exact streaming window size
+                self._provider = f"CPU+{self._voice_model.provider}"
+                # Warmup fixed T=32 (320 ms) DirectML shader cache once
                 dummy = np.zeros(self._total_samples_16k, dtype=np.float32)
-                self._infer_window_16k(dummy, self.pitch, update_metrics=False)
+                self._infer_fixed_t32_16k(dummy, self.pitch, update_metrics=False)
                 self._ready = True
                 self._ensure_worker_started()
-                LOG.info("RVC san sang! voice=%s provider=%s window=%dms block=%dms", self.voice_id, self._provider, self.total_ms, self.block_ms)
+                LOG.info(
+                    "RVC san sang! voice=%s provider=%s f0=%s window=%dms block=%dms",
+                    self.voice_id, self._provider, self.f0_method, self.total_ms, self.block_ms,
+                )
                 return True
             except Exception as exc:
                 self._load_error = str(exc)
@@ -475,7 +612,7 @@ class RvcRealtimeEngine:
             finally:
                 self._loading = False
 
-    def set_config(self, voice_id: str = None, pitch: float = None, block_ms: int = None):
+    def set_config(self, voice_id: str = None, pitch: float = None, block_ms: int = None, f0_method: str = None):
         need_reload = False
         with self._lock:
             if voice_id is not None and voice_id != self._loaded_voice_id:
@@ -484,15 +621,16 @@ class RvcRealtimeEngine:
             if pitch is not None:
                 self.pitch = max(-16.0, min(16.0, float(pitch)))
             if block_ms is not None:
-                new_b = int(block_ms)
+                new_b = max(140, min(260, int(block_ms)))
                 if new_b != self.block_ms:
                     self.block_ms = new_b
-                    old_total = self.total_ms
                     self._update_geometry_locked()
-                    self._in_ring = np.zeros(self._total_samples_48k, dtype=np.float32)
-                    self._sola_tail = np.zeros(self._sola_samples_48k, dtype=np.float32)
-                    if self.total_ms != old_total and self._ready:
-                        need_reload = False  # DirectML adapts cleanly on next frame
+            if f0_method is not None:
+                fm = "rmvpe" if str(f0_method).lower() == "rmvpe" else "yin"
+                if fm != self.f0_method:
+                    self.f0_method = fm
+                    if fm == "rmvpe" and self._rmvpe is None:
+                        need_reload = True
         if need_reload and self._ready:
             threading.Thread(target=self.ensure_loaded, args=(self.voice_id,), daemon=True).start()
 
@@ -509,6 +647,8 @@ class RvcRealtimeEngine:
             self._in_pending = np.empty(0, dtype=np.float32)
             self._sola_tail = np.zeros(self._sola_samples_48k, dtype=np.float32)
             self._hp_zi.fill(0.0)
+            self._was_voiced = False
+            self._speaker_f0_ema = 0.0
         with self._in_cond:
             self._job_queue.clear()
         with self._out_lock:
@@ -519,24 +659,35 @@ class RvcRealtimeEngine:
             return y
         y_hp, self._hp_zi = sosfilt(self._hp_sos, y.astype(np.float64, copy=False), zi=self._hp_zi)
         out = y_hp.astype(np.float32, copy=False)
-        # Soft-knee limiter above 0.85
         abs_y = np.abs(out)
         over = abs_y > 0.85
         if np.any(over):
             out[over] = np.sign(out[over]) * (0.85 + 0.14 * np.tanh((abs_y[over] - 0.85) / 0.14))
         return np.clip(out, -0.99, 0.99)
 
-    def _infer_window_16k(self, audio_16k: np.ndarray, pitch_shift: float, update_metrics: bool = True) -> np.ndarray:
+    def _infer_fixed_t32_16k(
+        self, audio_16k: np.ndarray, pitch_shift: float, f0_override: np.ndarray = None, update_metrics: bool = True
+    ) -> np.ndarray:
         t0 = time.perf_counter()
-        target_frames = max(10, int(round(len(audio_16k) / 160.0)))
-        if len(audio_16k) != target_frames * 160:
-            if len(audio_16k) < target_frames * 160:
-                audio_16k = np.pad(audio_16k, (0, target_frames * 160 - len(audio_16k)), mode="constant")
+        target_len = self._total_samples_16k  # exact 5120 samples (T=32)
+        if len(audio_16k) != target_len:
+            if len(audio_16k) < target_len:
+                audio_16k = np.pad(audio_16k, (0, target_len - len(audio_16k)), mode="constant")
             else:
-                audio_16k = audio_16k[: target_frames * 160]
+                audio_16k = audio_16k[-target_len:]
 
-        feats = self._contentvec.extract_features(audio_16k, target_frames)
-        f0_hz = self._rmvpe.extract_f0(audio_16k, target_frames, threshold=0.03)
+        feats = self._contentvec.extract_features(audio_16k, self.FIXED_T)
+        if f0_override is not None:
+            f0_hz = f0_override[: self.FIXED_T]
+            if len(f0_hz) < self.FIXED_T:
+                f0_hz = np.pad(f0_hz, (0, self.FIXED_T - len(f0_hz)), mode="constant")
+        elif self.f0_method == "rmvpe" and self._rmvpe is not None:
+            f0_hz = self._rmvpe.extract_f0(audio_16k, self.FIXED_T, threshold=0.03)
+        else:
+            f0_hz, self._speaker_f0_ema = extract_yin_f0_16k(
+                audio_16k, self.FIXED_T, speaker_f0_ema=self._speaker_f0_ema
+            )
+
         coarse, pitchf = f0_to_coarse_pitch(f0_hz, pitch_shift)
         raw_out = self._voice_model.infer(feats, coarse, pitchf, speaker_id=0)
         y_48k = _resample_audio(raw_out, self._voice_model.sample_rate, self.IN_SR)
@@ -546,7 +697,7 @@ class RvcRealtimeEngine:
             if self._infer_ms_ema <= 0.0:
                 self._infer_ms_ema = elapsed_ms
             else:
-                self._infer_ms_ema = 0.75 * self._infer_ms_ema + 0.25 * elapsed_ms
+                self._infer_ms_ema = 0.70 * self._infer_ms_ema + 0.30 * elapsed_ms
         return y_48k
 
     def _sola_append(self, y_win_48k: np.ndarray, block_len: int) -> np.ndarray:
@@ -556,7 +707,6 @@ class RvcRealtimeEngine:
         if len(y_win_48k) < need:
             y_win_48k = np.pad(y_win_48k, (need - len(y_win_48k), 0), mode="constant")
 
-        # Align the tail window with previous SOLA overlap via cross-correlation
         default_start = len(y_win_48k) - need
         s_lo = max(0, default_start - search)
         s_hi = min(len(y_win_48k) - need, default_start + search)
@@ -585,31 +735,36 @@ class RvcRealtimeEngine:
             try:
                 recent_rms = float(np.sqrt(np.mean(win_48k[-block_len:] ** 2))) if block_len > 0 else 0.0
                 if recent_rms < 0.0045:
-                    # Silence gate: skip GPU inference & smoothly decay tail
-                    out_block = np.zeros(block_len, dtype=np.float32)
-                    n_fo = min(len(self._sola_tail), block_len)
-                    if n_fo > 0:
-                        out_block[:n_fo] = self._sola_tail[:n_fo] * np.linspace(1.0, 0.0, n_fo, dtype=np.float32)
-                    self._sola_tail.fill(0.0)
-                else:
-                    win_16k = _resample_audio(win_48k, self.IN_SR, self.PROC_SR)
-                    with self._infer_lock:
-                        if not self._ready or self._voice_model is None:
-                            continue
-                        y_48k = self._infer_window_16k(win_16k, pitch_val)
-                    out_block = self._sola_append(y_48k, block_len)
-                    out_block = self._post_process_48k(out_block)
+                    # ZERO stale-silence backlog! Emit short fade-out tail ONCE, then nothing while silent.
+                    if self._was_voiced:
+                        tail = self._sola_tail * np.linspace(1.0, 0.0, len(self._sola_tail), dtype=np.float32)
+                        self._sola_tail.fill(0.0)
+                        self._was_voiced = False
+                        with self._out_lock:
+                            self._out_fifo = np.concatenate((self._out_fifo, tail)) if len(self._out_fifo) > 0 else tail
+                    continue
 
+                win_16k = _resample_audio(win_48k, self.IN_SR, self.PROC_SR)
+                with self._infer_lock:
+                    if not self._ready or self._voice_model is None:
+                        continue
+                    y_48k = self._infer_fixed_t32_16k(win_16k, pitch_val, update_metrics=True)
+                out_block = self._sola_append(y_48k, block_len)
+                out_block = self._post_process_48k(out_block)
+                self._was_voiced = True
+
+                # Strict FIFO cap so delay can NEVER drift above block_ms + 30 ms!
+                max_fifo = block_len + 1440
                 with self._out_lock:
-                    if len(self._out_fifo) > self.IN_SR * 2:
-                        self._out_fifo = self._out_fifo[-self.IN_SR :]
-                    self._out_fifo = np.concatenate((self._out_fifo, out_block)) if len(self._out_fifo) > 0 else out_block
+                    combined = np.concatenate((self._out_fifo, out_block)) if len(self._out_fifo) > 0 else out_block
+                    if len(combined) > max_fifo:
+                        combined = combined[-max_fifo:]
+                    self._out_fifo = combined
             except Exception as exc:
                 LOG.warning("RVC worker loi suy luan: %s", exc)
 
     def process_streaming(self, mono_48k: np.ndarray) -> np.ndarray:
         if not self._ready:
-            # Start lazy load in background without blocking TCP audio thread
             if not self._loading:
                 threading.Thread(target=self.ensure_loaded, args=(self.voice_id,), daemon=True).start()
             return np.zeros(len(mono_48k), dtype=np.float32)
@@ -621,11 +776,8 @@ class RvcRealtimeEngine:
                 b_len = self._block_samples_48k
                 new_block = self._in_pending[:b_len]
                 self._in_pending = self._in_pending[b_len:]
-                if b_len >= len(self._in_ring):
-                    self._in_ring = new_block[-len(self._in_ring) :].copy()
-                else:
-                    self._in_ring = np.roll(self._in_ring, -b_len)
-                    self._in_ring[-b_len:] = new_block
+                self._in_ring = np.roll(self._in_ring, -b_len)
+                self._in_ring[-b_len:] = new_block
                 snap = self._in_ring.copy()
                 pitch_val = self.pitch
                 with self._in_cond:
@@ -646,6 +798,10 @@ class RvcRealtimeEngine:
             return np.zeros(n_in, dtype=np.float32)
 
     def process_offline(self, mono_48k: np.ndarray, pitch_override: float = None) -> np.ndarray:
+        """
+        Convert a full clip using FIXED T=32 (320 ms) overlapping windows + 20 ms SOLA crossfade
+        so DirectML's T=32 shader cache is NEVER invalidated during A/B comparisons!
+        """
         if mono_48k is None or len(mono_48k) == 0:
             return mono_48k
         if not self.ensure_loaded(self.voice_id):
@@ -654,54 +810,56 @@ class RvcRealtimeEngine:
         pitch_val = self.pitch if pitch_override is None else float(pitch_override)
         n_orig = len(mono_48k)
         audio_16k = _resample_audio(mono_48k, self.IN_SR, self.PROC_SR)
+        total_frames = max(self.FIXED_T, int(np.ceil(len(audio_16k) / 160.0)))
 
-        # For clips <= 5s, run in one full pass for maximum Vietnamese tone & phase coherence
-        max_chunk = self.PROC_SR * 5
-        if len(audio_16k) <= max_chunk:
-            pad_tail = 1600  # 100 ms tail pad avoids edge cutoff
-            padded = np.pad(audio_16k, (0, pad_tail), mode="constant")
+        # Compute full-clip F0 once for smooth Vietnamese tone continuity
+        with self._infer_lock:
+            if os.path.isfile(RMVPE_PATH):
+                self._ensure_rmvpe_locked()
+            if self._rmvpe is not None:
+                full_f0 = self._rmvpe.extract_f0(audio_16k, total_frames, threshold=0.03)
+            else:
+                full_f0, _ = extract_yin_f0_16k(audio_16k, total_frames)
+
+        win_16k = self._total_samples_16k  # 5120 (320 ms)
+        hop_16k = 2560                     # 160 ms hop (50% overlap)
+        hop_48k = hop_16k * 3
+        sola = self._sola_samples_48k      # 960 (20 ms)
+        fade_in = np.linspace(0.0, 1.0, sola, dtype=np.float32)
+        fade_out = 1.0 - fade_in
+
+        pad_len = max(0, win_16k - len(audio_16k)) + hop_16k
+        padded_16k = np.pad(audio_16k, (0, pad_len), mode="constant")
+        padded_f0 = np.pad(full_f0, (0, self.FIXED_T + 16), mode="constant")
+
+        pieces = []
+        prev_tail = None
+        pos = 0
+        while pos < len(audio_16k):
+            chunk_16k = padded_16k[pos : pos + win_16k]
+            f0_idx = pos // 160
+            f0_chunk = padded_f0[f0_idx : f0_idx + self.FIXED_T]
             with self._infer_lock:
-                y_48k = self._infer_window_16k(padded, pitch_val, update_metrics=False)
-            out = y_48k[:n_orig]
-            if len(out) < n_orig:
-                out = np.pad(out, (0, n_orig - len(out)), mode="constant")
-        else:
-            # Overlapping 3.0s windows with 0.5s crossfade for long files
-            win_16k = self.PROC_SR * 3
-            ov_16k = self.PROC_SR // 2
-            step_16k = win_16k - ov_16k
-            ov_48k = ov_16k * 3
-            fade_in = np.linspace(0.0, 1.0, ov_48k, dtype=np.float32)
-            fade_out = 1.0 - fade_in
-            pieces = []
-            prev_tail = None
-            pos = 0
-            while pos < len(audio_16k):
-                chunk = audio_16k[pos : pos + win_16k]
-                is_last = (pos + win_16k) >= len(audio_16k)
-                if len(chunk) < win_16k and not is_last:
-                    chunk = np.pad(chunk, (0, win_16k - len(chunk)), mode="constant")
-                with self._infer_lock:
-                    y_c = self._infer_window_16k(chunk, pitch_val, update_metrics=False)
-                if prev_tail is None:
-                    pieces.append(y_c[:-ov_48k] if not is_last and len(y_c) > ov_48k else y_c)
-                else:
-                    if len(y_c) >= ov_48k:
-                        blended = prev_tail * fade_out + y_c[:ov_48k] * fade_in
-                        body = y_c[ov_48k:-ov_48k] if not is_last and len(y_c) > 2 * ov_48k else y_c[ov_48k:]
-                        pieces.append(blended)
-                        if len(body) > 0:
-                            pieces.append(body)
-                if not is_last and len(y_c) > ov_48k:
-                    prev_tail = y_c[-ov_48k:].copy()
-                if is_last:
-                    break
-                pos += step_16k
-            out = np.concatenate(pieces)[:n_orig]
-            if len(out) < n_orig:
-                out = np.pad(out, (0, n_orig - len(out)), mode="constant")
+                y_win = self._infer_fixed_t32_16k(
+                    chunk_16k, pitch_val, f0_override=f0_chunk, update_metrics=False
+                )
+            # Take central steady region [sola .. hop_48k + sola] to avoid window edge artifacts
+            start = max(0, (len(y_win) - hop_48k - sola) // 2)
+            seg = y_win[start : start + hop_48k + sola]
+            if len(seg) < hop_48k + sola:
+                seg = np.pad(seg, (0, hop_48k + sola - len(seg)), mode="constant")
+            if prev_tail is None:
+                pieces.append(seg[:hop_48k])
+            else:
+                blended = prev_tail * fade_out + seg[:sola] * fade_in
+                pieces.append(np.concatenate((blended, seg[sola:hop_48k])))
+            prev_tail = seg[hop_48k : hop_48k + sola].copy()
+            pos += hop_16k
 
-        # Gentle high-pass + peak limit (preserve offline amplitude nicely)
+        out = np.concatenate(pieces)[:n_orig]
+        if len(out) < n_orig:
+            out = np.pad(out, (0, n_orig - len(out)), mode="constant")
+
         hp_sos = butter(2, 90.0, btype="highpass", fs=self.IN_SR, output="sos")
         out = sosfilt(hp_sos, out.astype(np.float64)).astype(np.float32)
         abs_y = np.abs(out)

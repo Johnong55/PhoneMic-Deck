@@ -66,7 +66,8 @@ DEFAULT_CONFIG = {
     "voice_engine": "rvc",
     "rvc_voice": "tsukuyomi",
     "rvc_pitch": 11.0,
-    "rvc_block_ms": 360,
+    "rvc_block_ms": 220,
+    "rvc_f0": "yin",
     "voice_pitch": 5.0,
     "voice_formant": 1.15,
     "voice_denoise": 0.35,
@@ -635,7 +636,8 @@ class AudioOutputEngine:
         voice_engine="rvc",
         rvc_voice="tsukuyomi",
         rvc_pitch=11.0,
-        rvc_block_ms=360,
+        rvc_block_ms=220,
+        rvc_f0="yin",
         voice_pitch=None,
         voice_formant=None,
         voice_denoise=None,
@@ -651,15 +653,16 @@ class AudioOutputEngine:
             rvc_voice=rvc_voice,
             rvc_pitch=rvc_pitch,
             rvc_block_ms=rvc_block_ms,
+            rvc_f0=rvc_f0,
         )
         self._lock = threading.Lock()
         self._sfx_lock = threading.Lock()
-        self._queue = collections.deque(maxlen=120)
+        self._queue = collections.deque(maxlen=35)
         self._residual = np.empty(0, dtype=np.float32)
         self._mic_primed = False
         self._mic_need_fadein = False
 
-        self._mon_voice_queue = collections.deque(maxlen=120)
+        self._mon_voice_queue = collections.deque(maxlen=35)
         self._mon_voice_residual = np.empty(0, dtype=np.float32)
         self._mon_primed = False
         self._mon_need_fadein = False
@@ -801,7 +804,7 @@ class AudioOutputEngine:
                         channels=out_channels,
                         dtype="float32",
                         blocksize=0,
-                        latency=0.04,
+                        latency=0.025,
                         extra_settings=extra,
                         callback=callback,
                     )
@@ -1169,10 +1172,16 @@ WEB_DECK_HTML = """<!DOCTYPE html>
     <label>RVC Pitch: <input id="rvcPitchSlider" type="range" min="-12" max="16" step="0.5" value="11" oninput="pushRvcParams()" /> <span id="rvcPitchTxt">+11.0st</span></label>
     <label>Khối xử lý:
       <select id="rvcBlockSel" onchange="pushRvcParams()">
-        <option value="240">240 ms (Nhanh)</option>
-        <option value="320">320 ms (Cân bằng)</option>
-        <option value="360">360 ms (Mượt - 780M)</option>
-        <option value="440">440 ms (Ổn định nhất)</option>
+        <option value="160">160 ms (Siêu nhanh)</option>
+        <option value="200">200 ms (Cân bằng)</option>
+        <option value="220">220 ms (Mượt - 780M)</option>
+        <option value="240">240 ms (Ổn định)</option>
+      </select>
+    </label>
+    <label>Dò F0:
+      <select id="rvcF0Sel" onchange="pushRvcParams()">
+        <option value="yin">YIN Siêu nhanh (~1ms)</option>
+        <option value="rmvpe">RMVPE Chính xác</option>
       </select>
     </label>
     <label>Khử ồn: <input id="rvcDenoiseSlider" type="range" min="0" max="100" step="5" value="35" oninput="pushRvcDenoise()" /> <span id="rvcDenoiseTxt">35%</span></label>
@@ -1285,7 +1294,8 @@ async function fetchState() {
       document.getElementById('rvcPitchTxt').textContent = (rvcPitch > 0 ? '+' : '') + rvcPitch.toFixed(1) + 'st';
       document.getElementById('rvcDenoiseSlider').value = denoisePct;
       document.getElementById('rvcDenoiseTxt').textContent = denoisePct + '%';
-      document.getElementById('rvcBlockSel').value = String(stateData.rvc_block_ms || 360);
+      document.getElementById('rvcBlockSel').value = String(stateData.rvc_block_ms || 220);
+      document.getElementById('rvcF0Sel').value = stateData.rvc_f0 || 'yin';
     }
     const engMode = stateData.voice_engine || 'dsp';
     const isRvc = engMode === 'rvc';
@@ -1361,6 +1371,7 @@ function pushRvcParams() {
   const rvc_voice = document.getElementById('rvcVoiceSel').value;
   const rvc_pitch = parseFloat(document.getElementById('rvcPitchSlider').value);
   const rvc_block_ms = parseInt(document.getElementById('rvcBlockSel').value, 10);
+  const rvc_f0 = document.getElementById('rvcF0Sel').value;
   document.getElementById('rvcPitchTxt').textContent = (rvc_pitch > 0 ? '+' : '') + rvc_pitch.toFixed(1) + 'st';
   clearTimeout(voiceDragTimer);
   voiceDragTimer = setTimeout(async () => {
@@ -1368,7 +1379,7 @@ function pushRvcParams() {
     await fetch('/api/voice', {
       method: 'POST',
       headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({ rvc_voice, rvc_pitch, rvc_block_ms })
+      body: JSON.stringify({ rvc_voice, rvc_pitch, rvc_block_ms, rvc_f0 })
     });
     fetchState();
   }, 120);
@@ -1742,7 +1753,8 @@ class PhoneMicController:
             voice_engine=str(cfg.get("voice_engine", "rvc")),
             rvc_voice=str(cfg.get("rvc_voice", "tsukuyomi")),
             rvc_pitch=float(cfg.get("rvc_pitch", 11.0)),
-            rvc_block_ms=int(cfg.get("rvc_block_ms", 360)),
+            rvc_block_ms=int(cfg.get("rvc_block_ms", 220)),
+            rvc_f0=str(cfg.get("rvc_f0", "yin")),
             voice_pitch=cfg.get("voice_pitch", 5.0),
             voice_formant=cfg.get("voice_formant", 1.15),
             voice_denoise=cfg.get("voice_denoise", 0.35),
@@ -1817,6 +1829,7 @@ class PhoneMicController:
             "rvc_voices": vst["rvc_voices"],
             "rvc_pitch": vst["rvc_pitch"],
             "rvc_block_ms": vst["rvc_block_ms"],
+            "rvc_f0": vst["rvc_f0"],
             "rvc_infer_ms": vst["rvc_infer_ms"],
             "monitor_voice": self.audio.monitor_voice,
             "voice_presets": get_presets_list(),
@@ -1887,16 +1900,18 @@ class PhoneMicController:
             self.cfg["voice_denoise"] = st["denoise"]
             self.cfg["rvc_voice"] = st["rvc_voice"]
             self.cfg["rvc_pitch"] = st["rvc_pitch"]
-        if "rvc_voice" in data or "rvc_pitch" in data or "rvc_block_ms" in data:
+        if "rvc_voice" in data or "rvc_pitch" in data or "rvc_block_ms" in data or "rvc_f0" in data:
             st = self.audio.voice_changer.set_rvc_params(
                 voice_id=data.get("rvc_voice"),
                 pitch=data.get("rvc_pitch"),
                 block_ms=data.get("rvc_block_ms"),
+                f0_method=data.get("rvc_f0"),
             )
             self.cfg["voice_preset"] = st["preset"]
             self.cfg["rvc_voice"] = st["rvc_voice"]
             self.cfg["rvc_pitch"] = st["rvc_pitch"]
             self.cfg["rvc_block_ms"] = st["rvc_block_ms"]
+            self.cfg["rvc_f0"] = st["rvc_f0"]
         if "pitch" in data or "formant" in data or "denoise" in data:
             st = self.audio.voice_changer.set_params(
                 pitch=data.get("pitch"),

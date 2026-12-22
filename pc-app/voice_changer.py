@@ -414,7 +414,8 @@ class RealtimeVoiceChanger:
         engine_mode: str = "rvc",
         rvc_voice: str = "tsukuyomi",
         rvc_pitch: float = 11.0,
-        rvc_block_ms: int = 360,
+        rvc_block_ms: int = 220,
+        rvc_f0: str = "yin",
     ):
         self._lock = threading.Lock()
 
@@ -429,9 +430,15 @@ class RealtimeVoiceChanger:
         self.engine_mode = "rvc" if (engine_mode == "rvc" and is_rvc_available()) else "dsp"
         self.rvc_voice = str(rvc_voice or "tsukuyomi")
         self.rvc_pitch = float(11.0 if rvc_pitch is None else rvc_pitch)
-        self.rvc_block_ms = int(360 if rvc_block_ms is None else rvc_block_ms)
+        self.rvc_block_ms = int(220 if rvc_block_ms is None else rvc_block_ms)
+        self.rvc_f0 = "rmvpe" if str(rvc_f0 or "yin").lower() == "rmvpe" else "yin"
         self._rvc = (
-            RvcRealtimeEngine(voice_id=self.rvc_voice, pitch=self.rvc_pitch, block_ms=self.rvc_block_ms)
+            RvcRealtimeEngine(
+                voice_id=self.rvc_voice,
+                pitch=self.rvc_pitch,
+                block_ms=self.rvc_block_ms,
+                f0_method=self.rvc_f0,
+            )
             if (HAS_RVC and is_rvc_available())
             else None
         )
@@ -527,7 +534,7 @@ class RealtimeVoiceChanger:
                 self._reset_dsp_state_locked()
             return self.get_state_locked()
 
-    def set_rvc_params(self, voice_id=None, pitch=None, block_ms=None) -> dict:
+    def set_rvc_params(self, voice_id=None, pitch=None, block_ms=None, f0_method=None) -> dict:
         with self._lock:
             if voice_id is not None:
                 self.rvc_voice = str(voice_id)
@@ -536,12 +543,15 @@ class RealtimeVoiceChanger:
             if pitch is not None:
                 self.rvc_pitch = max(-16.0, min(16.0, float(pitch)))
             if block_ms is not None:
-                self.rvc_block_ms = max(240, min(480, int(block_ms)))
+                self.rvc_block_ms = max(140, min(260, int(block_ms)))
+            if f0_method is not None:
+                self.rvc_f0 = "rmvpe" if str(f0_method).lower() == "rmvpe" else "yin"
             if self._rvc is not None:
                 self._rvc.set_config(
                     voice_id=self.rvc_voice if voice_id is not None else None,
                     pitch=self.rvc_pitch if pitch is not None else None,
                     block_ms=self.rvc_block_ms if block_ms is not None else None,
+                    f0_method=self.rvc_f0 if f0_method is not None else None,
                 )
             return self.get_state_locked()
 
@@ -623,6 +633,7 @@ class RealtimeVoiceChanger:
             "rvc_voices": rvc_voices_ui,
             "rvc_pitch": round(self.rvc_pitch, 1),
             "rvc_block_ms": int(self.rvc_block_ms),
+            "rvc_f0": self.rvc_f0,
             "rvc_infer_ms": self._rvc.get_infer_ms() if self._rvc is not None else 0.0,
         }
 
