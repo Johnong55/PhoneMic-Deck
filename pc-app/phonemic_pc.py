@@ -30,6 +30,7 @@ if APP_DIR not in sys.path:
     sys.path.insert(0, APP_DIR)
 from voice_changer import RealtimeVoiceChanger, VOICE_PRESETS, PRESET_ORDER, get_presets_list
 
+
 BASE_DIR = os.path.dirname(APP_DIR)
 SOUNDS_DIR = os.path.join(BASE_DIR, "sounds")
 CUSTOM_SOUNDS_DIR = os.path.join(SOUNDS_DIR, "custom")
@@ -47,6 +48,9 @@ DEFAULT_CONTROL_PORT = 27191
 TARGET_SR = 48000
 CREATE_NO_WINDOW = 0x08000000
 
+AB_BEFORE_PATH = os.path.join(APP_DIR, "ab_before.wav")
+AB_AFTER_PATH = os.path.join(APP_DIR, "ab_after.wav")
+
 DEFAULT_CONFIG = {
     "auto_start_phone": True,
     "monitor_speakers": False,
@@ -56,11 +60,21 @@ DEFAULT_CONFIG = {
     "sfx_volume": 0.85,
     "monitor_sfx": True,
     "monitor_sfx_volume": 0.60,
-    "voice_preset": "off",
-    "voice_pitch": 0.0,
-    "voice_formant": 1.0,
+    "voice_preset": "vn_girl",
+    "voice_pitch": 5.0,
+    "voice_formant": 1.15,
+    "voice_denoise": 0.35,
     "monitor_voice": False,
 }
+
+
+def save_wav_mono_48k(path: str, samples: np.ndarray, sr: int = TARGET_SR):
+    pcm16 = np.clip(samples * 32767.0, -32768.0, 32767.0).astype("<i2")
+    with wave.open(path, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        wf.writeframes(pcm16.tobytes())
 
 
 def setup_logging():
@@ -496,9 +510,10 @@ class AudioOutputEngine:
         sfx_volume=0.85,
         monitor_sfx=True,
         monitor_sfx_volume=0.60,
-        voice_preset="off",
+        voice_preset="vn_girl",
         voice_pitch=None,
         voice_formant=None,
+        voice_denoise=None,
         monitor_voice=False,
     ):
         self.soundboard = soundboard
@@ -506,6 +521,7 @@ class AudioOutputEngine:
             preset=voice_preset,
             pitch=voice_pitch if voice_preset == "custom" else None,
             formant=voice_formant if voice_preset == "custom" else None,
+            denoise=voice_denoise,
         )
         self._lock = threading.Lock()
         self._sfx_lock = threading.Lock()
@@ -979,12 +995,36 @@ WEB_DECK_HTML = """<!DOCTYPE html>
     <label><input id="monChk" type="checkbox" checked onchange="pushSettings()" /> Nghe SFX trên tai nghe PC</label>
   </div>
 
-  <div class="section-title">VOICE CHANGER (ĐỔI GIỌNG LIVE)</div>
+  <div class="section-title">VOICE CHANGER (ĐỔI GIỌNG LIVE — TIẾNG VIỆT)</div>
   <div id="voiceGrid" class="grid" style="margin-bottom:10px"></div>
   <div class="bar">
-    <label>Pitch: <input id="pitchSlider" type="range" min="-12" max="12" step="0.5" value="0" oninput="pushVoiceCustom()" /> <span id="pitchTxt">0.0</span></label>
-    <label>Formant: <input id="formantSlider" type="range" min="0.75" max="1.45" step="0.01" value="1.00" oninput="pushVoiceCustom()" /> <span id="formantTxt">1.00x</span></label>
+    <label>Pitch (+3..+8): <input id="pitchSlider" type="range" min="3" max="8" step="0.5" value="5" oninput="pushVoiceCustom()" /> <span id="pitchTxt">+5.0st</span></label>
+    <label>Formant (1.10–1.20): <input id="formantSlider" type="range" min="1.10" max="1.20" step="0.01" value="1.15" oninput="pushVoiceCustom()" /> <span id="formantTxt">1.15x</span></label>
+    <label>Khử ồn: <input id="denoiseSlider" type="range" min="0" max="100" step="5" value="35" oninput="pushVoiceCustom()" /> <span id="denoiseTxt">35%</span></label>
     <label><input id="monVoiceChk" type="checkbox" onchange="pushVoiceMonitor()" /> Nghe thử giọng đã đổi</label>
+  </div>
+
+  <div class="section-title">SO SÁNH TRƯỚC / SAU (A/B TEST CÙNG 1 BẢN GHI)</div>
+  <div class="bar" style="flex-direction:column;align-items:stretch;gap:10px">
+    <div style="font-size:12px;color:var(--muted)">
+      Câu thử gợi ý: <b>"Ba bà bán bả bạn bã"</b> • <b>"Mẹ đã ngủ rồi à?"</b> • <b>"Sáng sớm sương xuống se se lạnh"</b>
+    </div>
+    <div class="controls">
+      <button id="abRecBtn" class="inv" onclick="abToggleRec()">● Ghi âm mẫu từ Mic ĐT</button>
+      <button onclick="abReprocess()">↻ Xử lý lại với thông số hiện tại</button>
+      <label class="upload-btn">+ Upload WAV mẫu<input type="file" accept=".wav" style="display:none" onchange="abUploadWav(this)" /></label>
+      <span id="abStatus" style="font-size:12px;color:var(--muted)">Chưa có bản ghi mẫu</span>
+    </div>
+    <div id="abPlayers" style="display:none;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px">
+      <div>
+        <div style="font-size:11px;font-weight:800;color:var(--muted);margin-bottom:4px">TRƯỚC (GIỌNG GỐC)</div>
+        <audio id="abBeforeAudio" controls style="width:100%"></audio>
+      </div>
+      <div>
+        <div style="font-size:11px;font-weight:800;color:var(--muted);margin-bottom:4px">SAU (ĐÃ ĐỔI GIỌNG)</div>
+        <audio id="abAfterAudio" controls style="width:100%"></audio>
+      </div>
+    </div>
   </div>
 
   <div id="sections"></div>
@@ -1024,12 +1064,16 @@ async function fetchState() {
     if (!voiceDragTimer) {
       const pitchVal = Number(stateData.voice_pitch || 0);
       const formantVal = Number(stateData.voice_formant || 1.0);
-      document.getElementById('pitchSlider').value = pitchVal;
-      document.getElementById('pitchTxt').textContent = (pitchVal > 0 ? '+' : '') + pitchVal.toFixed(1);
-      document.getElementById('formantSlider').value = formantVal;
+      const denoisePct = Math.round(Number(stateData.voice_denoise || 0) * 100);
+      document.getElementById('pitchSlider').value = Math.max(3, Math.min(8, pitchVal || 5));
+      document.getElementById('pitchTxt').textContent = (pitchVal > 0 ? '+' : '') + pitchVal.toFixed(1) + 'st';
+      document.getElementById('formantSlider').value = Math.max(1.10, Math.min(1.20, formantVal || 1.15));
       document.getElementById('formantTxt').textContent = formantVal.toFixed(2) + 'x';
+      document.getElementById('denoiseSlider').value = denoisePct;
+      document.getElementById('denoiseTxt').textContent = denoisePct + '%';
     }
     document.getElementById('monVoiceChk').checked = !!stateData.monitor_voice;
+    updateAbUi(stateData);
     renderVoicePresets();
     renderSections();
   } catch (e) {}
@@ -1060,18 +1104,69 @@ async function selectVoicePreset(preset) {
 function pushVoiceCustom() {
   const pitch = parseFloat(document.getElementById('pitchSlider').value);
   const formant = parseFloat(document.getElementById('formantSlider').value);
-  document.getElementById('pitchTxt').textContent = (pitch > 0 ? '+' : '') + pitch.toFixed(1);
+  const denoise = parseInt(document.getElementById('denoiseSlider').value, 10) / 100.0;
+  document.getElementById('pitchTxt').textContent = (pitch > 0 ? '+' : '') + pitch.toFixed(1) + 'st';
   document.getElementById('formantTxt').textContent = formant.toFixed(2) + 'x';
+  document.getElementById('denoiseTxt').textContent = Math.round(denoise * 100) + '%';
   clearTimeout(voiceDragTimer);
   voiceDragTimer = setTimeout(async () => {
     voiceDragTimer = null;
     await fetch('/api/voice', {
       method: 'POST',
       headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({ pitch, formant })
+      body: JSON.stringify({ pitch, formant, denoise })
     });
     fetchState();
   }, 120);
+}
+
+let abVersion = 0;
+function updateAbUi(st) {
+  const recBtn = document.getElementById('abRecBtn');
+  const abStatus = document.getElementById('abStatus');
+  const players = document.getElementById('abPlayers');
+  if (st.ab_recording) {
+    recBtn.textContent = '■ Dừng & So sánh';
+    abStatus.textContent = 'Đang ghi âm giọng gốc từ mic điện thoại...';
+  } else {
+    recBtn.textContent = '● Ghi âm mẫu từ Mic ĐT';
+    if (st.ab_ready) {
+      abStatus.textContent = `Đã sẵn sàng (${(st.ab_duration_ms / 1000).toFixed(1)}s)`;
+      players.style.display = 'grid';
+      if (st.ab_version && st.ab_version !== abVersion) {
+        abVersion = st.ab_version;
+        document.getElementById('abBeforeAudio').src = '/api/ab/before.wav?v=' + abVersion;
+        document.getElementById('abAfterAudio').src = '/api/ab/after.wav?v=' + abVersion;
+      }
+    } else {
+      abStatus.textContent = 'Chưa có bản ghi mẫu';
+      players.style.display = 'none';
+    }
+  }
+}
+
+async function abToggleRec() {
+  if (stateData && stateData.ab_recording) {
+    await fetch('/api/ab/record_stop', { method: 'POST' });
+  } else {
+    await fetch('/api/ab/record_start', { method: 'POST' });
+  }
+  fetchState();
+}
+
+async function abReprocess() {
+  await fetch('/api/ab/reprocess', { method: 'POST' });
+  fetchState();
+}
+
+async function abUploadWav(input) {
+  const file = input.files[0];
+  if (!file) return;
+  const buf = await file.arrayBuffer();
+  const r = await fetch('/api/ab/upload', { method: 'POST', body: buf });
+  input.value = '';
+  if (!r.ok) alert('Upload WAV thất bại: ' + await r.text());
+  fetchState();
 }
 
 async function pushVoiceMonitor() {
@@ -1198,6 +1293,21 @@ def make_control_handler(controller):
                 self._send_json(200, controller.get_api_state())
                 return
 
+            if parsed.path in ("/api/ab/before.wav", "/api/ab/after.wav"):
+                fpath = AB_BEFORE_PATH if parsed.path.endswith("before.wav") else AB_AFTER_PATH
+                if not os.path.exists(fpath):
+                    self._send_json(404, {"error": "ab_file_not_ready"})
+                    return
+                with open(fpath, "rb") as f:
+                    data = f.read()
+                self.send_response(200)
+                self.send_header("Content-Type", "audio/wav")
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(data)
+                return
+
             self._send_json(404, {"error": "not_found"})
 
         def do_POST(self):
@@ -1249,6 +1359,33 @@ def make_control_handler(controller):
                 self._send_json(200, {"ok": True, "voice": st})
                 return
 
+            if parsed.path == "/api/ab/record_start":
+                controller.ab_start_record()
+                self._send_json(200, {"ok": True})
+                return
+
+            if parsed.path == "/api/ab/record_stop":
+                ok, dur_ms = controller.ab_stop_and_process()
+                self._send_json(200, {"ok": ok, "duration_ms": dur_ms})
+                return
+
+            if parsed.path == "/api/ab/reprocess":
+                ok, dur_ms = controller.ab_reprocess()
+                self._send_json(200, {"ok": ok, "duration_ms": dur_ms})
+                return
+
+            if parsed.path == "/api/ab/upload":
+                raw = self._read_body()
+                if not raw:
+                    self._send_json(400, {"error": "empty_body"})
+                    return
+                try:
+                    dur_ms = controller.ab_load_uploaded_wav(raw)
+                    self._send_json(200, {"ok": True, "duration_ms": dur_ms})
+                except Exception as exc:
+                    self._send_json(400, {"ok": False, "error": str(exc)})
+                return
+
             if parsed.path == "/api/upload":
                 qs = urllib.parse.parse_qs(parsed.query)
                 fname = qs.get("name", ["custom.wav"])[0]
@@ -1285,11 +1422,19 @@ class PhoneMicController:
             sfx_volume=float(cfg.get("sfx_volume", 0.85)),
             monitor_sfx=monitor_sfx,
             monitor_sfx_volume=float(cfg.get("monitor_sfx_volume", 0.60)),
-            voice_preset=str(cfg.get("voice_preset", "off")),
-            voice_pitch=cfg.get("voice_pitch", 0.0),
-            voice_formant=cfg.get("voice_formant", 1.0),
+            voice_preset=str(cfg.get("voice_preset", "vn_girl")),
+            voice_pitch=cfg.get("voice_pitch", 5.0),
+            voice_formant=cfg.get("voice_formant", 1.15),
+            voice_denoise=cfg.get("voice_denoise", 0.35),
             monitor_voice=monitor_voice,
         )
+        self.ab_lock = threading.Lock()
+        self.ab_recording = False
+        self.ab_buffer = []
+        self.ab_samples = 0
+        self.ab_ready = os.path.exists(AB_BEFORE_PATH) and os.path.exists(AB_AFTER_PATH)
+        self.ab_duration_ms = 0
+        self.ab_version = int(time.time()) if self.ab_ready else 0
         self.stop_event = threading.Event()
         self.state_lock = threading.Lock()
 
@@ -1338,10 +1483,61 @@ class PhoneMicController:
             "voice_preset": vst["preset"],
             "voice_pitch": vst["pitch"],
             "voice_formant": vst["formant"],
+            "voice_denoise": vst["denoise"],
             "monitor_voice": self.audio.monitor_voice,
             "voice_presets": get_presets_list(),
+            "ab_recording": self.ab_recording,
+            "ab_ready": self.ab_ready,
+            "ab_duration_ms": self.ab_duration_ms,
+            "ab_version": self.ab_version,
             "pads": self.soundboard.get_metadata_list(),
         }
+
+    def ab_start_record(self):
+        with self.ab_lock:
+            self.ab_buffer = []
+            self.ab_samples = 0
+            self.ab_recording = True
+        LOG.info("A/B Test: Bat dau ghi am mau tu mic dien thoai.")
+
+    def _ab_process_raw(self, raw_mono_48k: np.ndarray) -> int:
+        save_wav_mono_48k(AB_BEFORE_PATH, raw_mono_48k, TARGET_SR)
+        processed = self.audio.voice_changer.process_offline(raw_mono_48k)
+        save_wav_mono_48k(AB_AFTER_PATH, processed, TARGET_SR)
+        dur_ms = int(round(len(raw_mono_48k) * 1000.0 / TARGET_SR))
+        with self.ab_lock:
+            self.ab_ready = True
+            self.ab_duration_ms = dur_ms
+            self.ab_version += 1
+        LOG.info("A/B Test: Da tao file so sanh truoc/sau (%d ms).", dur_ms)
+        return dur_ms
+
+    def ab_stop_and_process(self):
+        with self.ab_lock:
+            self.ab_recording = False
+            chunks = self.ab_buffer
+            self.ab_buffer = []
+            self.ab_samples = 0
+        if not chunks:
+            return False, 0
+        raw = np.concatenate(chunks).astype(np.float32)
+        dur_ms = self._ab_process_raw(raw)
+        return True, dur_ms
+
+    def ab_reprocess(self):
+        if not os.path.exists(AB_BEFORE_PATH):
+            return False, 0
+        raw, _ = load_wav_mono_48k(AB_BEFORE_PATH)
+        dur_ms = self._ab_process_raw(raw)
+        return True, dur_ms
+
+    def ab_load_uploaded_wav(self, raw_bytes: bytes) -> int:
+        with open(AB_BEFORE_PATH, "wb") as f:
+            f.write(raw_bytes)
+        raw, _ = load_wav_mono_48k(AB_BEFORE_PATH)
+        if len(raw) > TARGET_SR * 20:
+            raw = raw[: TARGET_SR * 20]
+        return self._ab_process_raw(raw)
 
     def apply_voice(self, data: dict):
         if "preset" in data and data["preset"] is not None:
@@ -1349,16 +1545,17 @@ class PhoneMicController:
             self.cfg["voice_preset"] = st["preset"]
             self.cfg["voice_pitch"] = st["pitch"]
             self.cfg["voice_formant"] = st["formant"]
-        if "pitch" in data or "formant" in data or "brightness" in data or "hp_hz" in data:
+            self.cfg["voice_denoise"] = st["denoise"]
+        if "pitch" in data or "formant" in data or "denoise" in data:
             st = self.audio.voice_changer.set_params(
                 pitch=data.get("pitch"),
                 formant=data.get("formant"),
-                brightness=data.get("brightness"),
-                hp_hz=data.get("hp_hz"),
+                denoise=data.get("denoise"),
             )
             self.cfg["voice_preset"] = st["preset"]
             self.cfg["voice_pitch"] = st["pitch"]
             self.cfg["voice_formant"] = st["formant"]
+            self.cfg["voice_denoise"] = st["denoise"]
         if "monitor_voice" in data:
             mv = bool(data["monitor_voice"])
             self.cfg["monitor_voice"] = mv
@@ -1484,6 +1681,11 @@ class PhoneMicController:
                         arr = arr.reshape(-1, 2).mean(axis=1)
 
                     rms = float(np.sqrt(np.mean(arr * arr))) if len(arr) > 0 else 0.0
+                    with self.ab_lock:
+                        if self.ab_recording and self.ab_samples < TARGET_SR * 15:
+                            rec_chunk = resample_mono(arr, sample_rate, TARGET_SR) if sample_rate != TARGET_SR else arr.copy()
+                            self.ab_buffer.append(rec_chunk)
+                            self.ab_samples += len(rec_chunk)
                     self.audio.push_pcm_float(arr, sample_rate)
 
                     with self.state_lock:
@@ -1813,7 +2015,7 @@ def run_self_test():
         urllib.request.urlopen(req_stop, timeout=5).read()
 
         # 1b. Verify Voice Changer API switching
-        for vp in ("banhbeo", "off"):
+        for vp in ("vn_girl", "banhbeo", "off"):
             req_v = urllib.request.Request(
                 f"http://127.0.0.1:{controller.control_port}/api/voice",
                 data=json.dumps({"preset": vp}).encode("utf-8"),
@@ -1825,7 +2027,7 @@ def run_self_test():
             if not vres.get("ok") or vres["voice"]["preset"] != vp:
                 print(f"[FAIL] /api/voice preset={vp} that bai: {vres}")
                 return 7
-        print("[INFO] Voice Changer HTTP /api/voice: banhbeo -> off OK.")
+        print("[INFO] Voice Changer HTTP /api/voice: vn_girl -> banhbeo -> off OK.")
 
         # 2. Verify ADB + live PCM from connected phone
         adb_path = controller.adb_path

@@ -87,11 +87,11 @@ public class MainActivity extends Activity implements MicForegroundService.State
     private final List<SoundPad> allPads = new ArrayList<>();
     private final List<VoicePreset> voicePresets = new ArrayList<>(Arrays.asList(
             new VoicePreset("off", "Giọng Gốc", 0f, 0f, 1.00f),
-            new VoicePreset("banhbeo", "Gái Bánh Bèo", 0f, 8.5f, 1.21f),
-            new VoicePreset("vn_girl", "Gái VN Tự Nhiên", 0f, 7.0f, 1.17f),
-            new VoicePreset("anime", "Anime Cute", 0f, 10.0f, 1.26f),
-            new VoicePreset("chibi", "Loli / Chibi", 0f, 12.0f, 1.32f),
-            new VoicePreset("deep", "Quỷ Trầm", 0f, -5.0f, 0.84f)
+            new VoicePreset("vn_girl", "Nữ VN Tự Nhiên", 0f, 5.0f, 1.15f),
+            new VoicePreset("vn_soft", "Nữ Nhẹ Nhàng", 0f, 4.0f, 1.12f),
+            new VoicePreset("banhbeo", "Gái Bánh Bèo", 0f, 6.5f, 1.18f),
+            new VoicePreset("anime", "Anime Nhẹ", 0f, 7.5f, 1.20f),
+            new VoicePreset("deep", "Quỷ Trầm", 0f, -4.5f, 0.86f)
     ));
 
     private LinearLayout rootLayout;
@@ -114,9 +114,10 @@ public class MainActivity extends Activity implements MicForegroundService.State
     private MicForegroundService.State lastState = MicForegroundService.State.STOPPED;
     private float serverSfxVolume = 0.85f;
     private boolean serverMonitorSfx = true;
-    private String activeVoicePreset = "off";
-    private float serverVoicePitch = 0.0f;
-    private float serverVoiceFormant = 1.0f;
+    private String activeVoicePreset = "vn_girl";
+    private float serverVoicePitch = 5.0f;
+    private float serverVoiceFormant = 1.15f;
+    private float serverVoiceDenoise = 0.35f;
     private boolean serverMonitorVoice = false;
     private String currentMicMode = MicForegroundService.MODE_VOICE;
     private float currentMicGain = 1.0f;
@@ -355,10 +356,10 @@ public class MainActivity extends Activity implements MicForegroundService.State
 
     private String shortVoiceTag() {
         if ("off".equals(activeVoicePreset)) return "";
+        if ("vn_girl".equals(activeVoicePreset)) return " • NỮ VN";
+        if ("vn_soft".equals(activeVoicePreset)) return " • NHẸ";
         if ("banhbeo".equals(activeVoicePreset)) return " • BÁNH BÈO";
-        if ("vn_girl".equals(activeVoicePreset)) return " • GÁI VN";
         if ("anime".equals(activeVoicePreset)) return " • ANIME";
-        if ("chibi".equals(activeVoicePreset)) return " • CHIBI";
         if ("deep".equals(activeVoicePreset)) return " • DEEP";
         return " • VC";
     }
@@ -651,16 +652,16 @@ public class MainActivity extends Activity implements MicForegroundService.State
         tLp.bottomMargin = dp(12);
         wrap.addView(title, tLp);
 
-        // Voice Changer Pitch & Formant
+        // Voice Changer Pitch (+3..+8), Formant (1.10..1.20), Denoise (0..100%)
         final TextView pitchLbl = new TextView(this);
-        pitchLbl.setText(String.format("Pitch (Cao độ): %s%.1f st", serverVoicePitch > 0 ? "+" : "", serverVoicePitch));
+        pitchLbl.setText(String.format("Pitch (+3..+8 st): %s%.1f st", serverVoicePitch > 0 ? "+" : "", serverVoicePitch));
         pitchLbl.setTextColor(Color.parseColor(cInk()));
         pitchLbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         wrap.addView(pitchLbl);
 
         final SeekBar pitchBar = new SeekBar(this);
-        pitchBar.setMax(48); // -12.0 to +12.0 in 0.5 steps
-        pitchBar.setProgress(Math.max(0, Math.min(48, Math.round((serverVoicePitch + 12.0f) * 2.0f))));
+        pitchBar.setMax(10); // +3.0 to +8.0 in 0.5 steps
+        pitchBar.setProgress(Math.max(0, Math.min(10, Math.round((serverVoicePitch - 3.0f) * 2.0f))));
         LinearLayout.LayoutParams pbLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         pbLp.topMargin = dp(4);
@@ -668,19 +669,34 @@ public class MainActivity extends Activity implements MicForegroundService.State
         wrap.addView(pitchBar, pbLp);
 
         final TextView formantLbl = new TextView(this);
-        formantLbl.setText(String.format("Formant (Độ nữ tính): %.2fx", serverVoiceFormant));
+        formantLbl.setText(String.format("Formant (1.10–1.20): %.2fx", serverVoiceFormant));
         formantLbl.setTextColor(Color.parseColor(cInk()));
         formantLbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         wrap.addView(formantLbl);
 
         final SeekBar formantBar = new SeekBar(this);
-        formantBar.setMax(70); // 0.75x to 1.45x in 0.01 steps
-        formantBar.setProgress(Math.max(0, Math.min(70, Math.round((serverVoiceFormant - 0.75f) * 100.0f))));
+        formantBar.setMax(10); // 1.10x to 1.20x in 0.01 steps
+        formantBar.setProgress(Math.max(0, Math.min(10, Math.round((serverVoiceFormant - 1.10f) * 100.0f))));
         LinearLayout.LayoutParams fbLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         fbLp.topMargin = dp(4);
-        fbLp.bottomMargin = dp(8);
+        fbLp.bottomMargin = dp(10);
         wrap.addView(formantBar, fbLp);
+
+        final TextView denoiseLbl = new TextView(this);
+        denoiseLbl.setText(String.format("Khử ồn đầu vào (Denoise): %d%%", Math.round(serverVoiceDenoise * 100f)));
+        denoiseLbl.setTextColor(Color.parseColor(cInk()));
+        denoiseLbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        wrap.addView(denoiseLbl);
+
+        final SeekBar denoiseBar = new SeekBar(this);
+        denoiseBar.setMax(20); // 0% to 100% in 5% steps
+        denoiseBar.setProgress(Math.max(0, Math.min(20, Math.round(serverVoiceDenoise * 20.0f))));
+        LinearLayout.LayoutParams dnLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        dnLp.topMargin = dp(4);
+        dnLp.bottomMargin = dp(8);
+        wrap.addView(denoiseBar, dnLp);
 
         final CheckBox monVoiceChk = new CheckBox(this);
         monVoiceChk.setText("Nghe thử giọng đã đổi trên tai nghe PC");
@@ -694,14 +710,14 @@ public class MainActivity extends Activity implements MicForegroundService.State
         pitchBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
             public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-                float p = (progress / 2.0f) - 12.0f;
-                pitchLbl.setText(String.format("Pitch (Cao độ): %s%.1f st", p > 0 ? "+" : "", p));
+                float p = 3.0f + (progress / 2.0f);
+                pitchLbl.setText(String.format("Pitch (+3..+8 st): +%.1f st", p));
             }
             @Override public void onStartTrackingTouch(SeekBar seekBar) {}
             @Override public void onStopTrackingTouch(SeekBar seekBar) {
-                serverVoicePitch = (seekBar.getProgress() / 2.0f) - 12.0f;
+                serverVoicePitch = 3.0f + (seekBar.getProgress() / 2.0f);
                 activeVoicePreset = "custom";
-                postVoiceParams(serverVoicePitch, serverVoiceFormant, monVoiceChk.isChecked());
+                postVoiceParams(serverVoicePitch, serverVoiceFormant, serverVoiceDenoise, monVoiceChk.isChecked());
                 renderSingleScreenDeck();
                 renderTopBarMicState(lastState);
             }
@@ -709,16 +725,27 @@ public class MainActivity extends Activity implements MicForegroundService.State
         formantBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
             public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-                float f = 0.75f + (progress / 100.0f);
-                formantLbl.setText(String.format("Formant (Độ nữ tính): %.2fx", f));
+                float f = 1.10f + (progress / 100.0f);
+                formantLbl.setText(String.format("Formant (1.10–1.20): %.2fx", f));
             }
             @Override public void onStartTrackingTouch(SeekBar seekBar) {}
             @Override public void onStopTrackingTouch(SeekBar seekBar) {
-                serverVoiceFormant = 0.75f + (seekBar.getProgress() / 100.0f);
+                serverVoiceFormant = 1.10f + (seekBar.getProgress() / 100.0f);
                 activeVoicePreset = "custom";
-                postVoiceParams(serverVoicePitch, serverVoiceFormant, monVoiceChk.isChecked());
+                postVoiceParams(serverVoicePitch, serverVoiceFormant, serverVoiceDenoise, monVoiceChk.isChecked());
                 renderSingleScreenDeck();
                 renderTopBarMicState(lastState);
+            }
+        });
+        denoiseBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                denoiseLbl.setText(String.format("Khử ồn đầu vào (Denoise): %d%%", progress * 5));
+            }
+            @Override public void onStartTrackingTouch(SeekBar seekBar) {}
+            @Override public void onStopTrackingTouch(SeekBar seekBar) {
+                serverVoiceDenoise = (seekBar.getProgress() * 5) / 100.0f;
+                postVoiceDenoise(serverVoiceDenoise);
             }
         });
         monVoiceChk.setOnCheckedChangeListener((btn, checked) -> {
@@ -896,8 +923,9 @@ public class MainActivity extends Activity implements MicForegroundService.State
                 final float vol = (float) obj.optDouble("sfx_volume", 0.85);
                 final boolean mon = obj.optBoolean("monitor_sfx", true);
                 final String vp = obj.optString("voice_preset", "off");
-                final float vPitch = (float) obj.optDouble("voice_pitch", 0.0);
-                final float vFormant = (float) obj.optDouble("voice_formant", 1.0);
+                final float vPitch = (float) obj.optDouble("voice_pitch", 5.0);
+                final float vFormant = (float) obj.optDouble("voice_formant", 1.15);
+                final float vDenoise = (float) obj.optDouble("voice_denoise", 0.35);
                 final boolean vMon = obj.optBoolean("monitor_voice", false);
 
                 runOnUiThread(() -> {
@@ -912,6 +940,7 @@ public class MainActivity extends Activity implements MicForegroundService.State
                     activeVoicePreset = vp;
                     serverVoicePitch = vPitch;
                     serverVoiceFormant = vFormant;
+                    serverVoiceDenoise = vDenoise;
                     serverMonitorVoice = vMon;
                     renderTopBarMicState(lastState);
                     renderSingleScreenDeck();
@@ -966,13 +995,24 @@ public class MainActivity extends Activity implements MicForegroundService.State
         });
     }
 
-    private void postVoiceParams(final float pitch, final float formant, final boolean monitorVoice) {
+    private void postVoiceParams(final float pitch, final float formant, final float denoise, final boolean monitorVoice) {
         netExec.execute(() -> {
             try {
                 JSONObject payload = new JSONObject();
                 payload.put("pitch", pitch);
                 payload.put("formant", formant);
+                payload.put("denoise", denoise);
                 payload.put("monitor_voice", monitorVoice);
+                httpPostJson("/api/voice", payload.toString());
+            } catch (Exception ignored) {}
+        });
+    }
+
+    private void postVoiceDenoise(final float denoise) {
+        netExec.execute(() -> {
+            try {
+                JSONObject payload = new JSONObject();
+                payload.put("denoise", denoise);
                 httpPostJson("/api/voice", payload.toString());
             } catch (Exception ignored) {}
         });

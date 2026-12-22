@@ -9,6 +9,7 @@ android-app/build/
 pc-app/phonemic_pc.log*
 pc-app/config.json
 pc-app/stderr_diag.txt
+pc-app/ab_*.wav
 __pycache__/
 *.pyc
 
