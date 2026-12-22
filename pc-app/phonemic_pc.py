@@ -63,6 +63,10 @@ DEFAULT_CONFIG = {
     "monitor_sfx_volume": 0.60,
     "monitor_device": "",
     "voice_preset": "vn_girl",
+    "voice_engine": "rvc",
+    "rvc_voice": "tsukuyomi",
+    "rvc_pitch": 11.0,
+    "rvc_block_ms": 360,
     "voice_pitch": 5.0,
     "voice_formant": 1.15,
     "voice_denoise": 0.35,
@@ -628,6 +632,10 @@ class AudioOutputEngine:
         monitor_sfx_volume=0.60,
         monitor_device_name="",
         voice_preset="vn_girl",
+        voice_engine="rvc",
+        rvc_voice="tsukuyomi",
+        rvc_pitch=11.0,
+        rvc_block_ms=360,
         voice_pitch=None,
         voice_formant=None,
         voice_denoise=None,
@@ -639,15 +647,19 @@ class AudioOutputEngine:
             pitch=voice_pitch if voice_preset == "custom" else None,
             formant=voice_formant if voice_preset == "custom" else None,
             denoise=voice_denoise,
+            engine_mode=voice_engine,
+            rvc_voice=rvc_voice,
+            rvc_pitch=rvc_pitch,
+            rvc_block_ms=rvc_block_ms,
         )
         self._lock = threading.Lock()
         self._sfx_lock = threading.Lock()
-        self._queue = collections.deque(maxlen=30)
+        self._queue = collections.deque(maxlen=120)
         self._residual = np.empty(0, dtype=np.float32)
         self._mic_primed = False
         self._mic_need_fadein = False
 
-        self._mon_voice_queue = collections.deque(maxlen=30)
+        self._mon_voice_queue = collections.deque(maxlen=120)
         self._mon_voice_residual = np.empty(0, dtype=np.float32)
         self._mon_primed = False
         self._mon_need_fadein = False
@@ -1144,12 +1156,33 @@ WEB_DECK_HTML = """<!DOCTYPE html>
   </div>
 
   <div class="section-title">VOICE CHANGER (ĐỔI GIỌNG LIVE — TIẾNG VIỆT)</div>
+  <div class="bar" style="margin-bottom:10px">
+    <div class="controls">
+      <button id="engRvcBtn" class="inv" onclick="setVoiceEngine('rvc')">AI RVC LOCAL (GPU 780M)</button>
+      <button id="engDspBtn" onclick="setVoiceEngine('dsp')">DSP Nhanh (Praat)</button>
+    </div>
+    <span id="rvcStatusTxt" style="font-size:11px;color:var(--muted)">Đang kiểm tra RVC...</span>
+  </div>
   <div id="voiceGrid" class="grid" style="margin-bottom:10px"></div>
-  <div class="bar">
+  <div id="rvcControlsBar" class="bar">
+    <label>Giọng AI: <select id="rvcVoiceSel" onchange="pushRvcParams()"></select></label>
+    <label>RVC Pitch: <input id="rvcPitchSlider" type="range" min="-12" max="16" step="0.5" value="11" oninput="pushRvcParams()" /> <span id="rvcPitchTxt">+11.0st</span></label>
+    <label>Khối xử lý:
+      <select id="rvcBlockSel" onchange="pushRvcParams()">
+        <option value="240">240 ms (Nhanh)</option>
+        <option value="320">320 ms (Cân bằng)</option>
+        <option value="360">360 ms (Mượt - 780M)</option>
+        <option value="440">440 ms (Ổn định nhất)</option>
+      </select>
+    </label>
+    <label>Khử ồn: <input id="rvcDenoiseSlider" type="range" min="0" max="100" step="5" value="35" oninput="pushRvcDenoise()" /> <span id="rvcDenoiseTxt">35%</span></label>
+    <label><input id="monVoiceChkRvc" type="checkbox" onchange="pushVoiceMonitor(this.checked)" /> Nghe thử giọng đã đổi</label>
+  </div>
+  <div id="dspControlsBar" class="bar" style="display:none">
     <label>Pitch (+3..+8): <input id="pitchSlider" type="range" min="3" max="8" step="0.5" value="5" oninput="pushVoiceCustom()" /> <span id="pitchTxt">+5.0st</span></label>
     <label>Formant (1.10–1.20): <input id="formantSlider" type="range" min="1.10" max="1.20" step="0.01" value="1.15" oninput="pushVoiceCustom()" /> <span id="formantTxt">1.15x</span></label>
     <label>Khử ồn: <input id="denoiseSlider" type="range" min="0" max="100" step="5" value="35" oninput="pushVoiceCustom()" /> <span id="denoiseTxt">35%</span></label>
-    <label><input id="monVoiceChk" type="checkbox" onchange="pushVoiceMonitor()" /> Nghe thử giọng đã đổi</label>
+    <label><input id="monVoiceChk" type="checkbox" onchange="pushVoiceMonitor(this.checked)" /> Nghe thử giọng đã đổi</label>
   </div>
 
   <div class="section-title">SO SÁNH TRƯỚC / SAU (A/B TEST CÙNG 1 BẢN GHI)</div>
@@ -1181,6 +1214,7 @@ WEB_DECK_HTML = """<!DOCTYPE html>
 let stateData = null;
 let voiceDragTimer = null;
 let lastMonOptsSig = '';
+let lastRvcOptsSig = '';
 if (localStorage.getItem('pm_light') === '1') {
   document.body.classList.add('light');
 }
@@ -1245,8 +1279,51 @@ async function fetchState() {
       document.getElementById('formantTxt').textContent = formantVal.toFixed(2) + 'x';
       document.getElementById('denoiseSlider').value = denoisePct;
       document.getElementById('denoiseTxt').textContent = denoisePct + '%';
+
+      const rvcPitch = Number(stateData.rvc_pitch != null ? stateData.rvc_pitch : 11.0);
+      document.getElementById('rvcPitchSlider').value = rvcPitch;
+      document.getElementById('rvcPitchTxt').textContent = (rvcPitch > 0 ? '+' : '') + rvcPitch.toFixed(1) + 'st';
+      document.getElementById('rvcDenoiseSlider').value = denoisePct;
+      document.getElementById('rvcDenoiseTxt').textContent = denoisePct + '%';
+      document.getElementById('rvcBlockSel').value = String(stateData.rvc_block_ms || 360);
+    }
+    const engMode = stateData.voice_engine || 'dsp';
+    const isRvc = engMode === 'rvc';
+    document.getElementById('engRvcBtn').className = isRvc ? 'inv' : '';
+    document.getElementById('engDspBtn').className = isRvc ? '' : 'inv';
+    document.getElementById('rvcControlsBar').style.display = isRvc ? 'flex' : 'none';
+    document.getElementById('dspControlsBar').style.display = isRvc ? 'none' : 'flex';
+    const rvcStat = document.getElementById('rvcStatusTxt');
+    if (rvcStat) {
+      if (!stateData.rvc_available) {
+        rvcStat.textContent = 'Chưa có model RVC ONNX';
+      } else if (isRvc) {
+        const prov = stateData.rvc_ready ? (stateData.rvc_provider || 'DirectML') : 'Đang nạp model...';
+        const ms = stateData.rvc_infer_ms > 0 ? (` • ~${stateData.rvc_infer_ms} ms/block`) : '';
+        rvcStat.textContent = `${prov}${ms}`;
+      } else {
+        rvcStat.textContent = 'Đang dùng DSP Praat (độ trễ thấp)';
+      }
+    }
+    const rvcSel = document.getElementById('rvcVoiceSel');
+    if (rvcSel) {
+      const rv = stateData.rvc_voices || [];
+      const curRv = stateData.rvc_voice || '';
+      const rSig = JSON.stringify([rv, curRv]);
+      if (rSig !== lastRvcOptsSig) {
+        lastRvcOptsSig = rSig;
+        rvcSel.innerHTML = '';
+        for (const v of rv) {
+          const opt = document.createElement('option');
+          opt.value = v.id;
+          opt.textContent = v.label;
+          rvcSel.appendChild(opt);
+        }
+        rvcSel.value = curRv;
+      }
     }
     document.getElementById('monVoiceChk').checked = !!stateData.monitor_voice;
+    document.getElementById('monVoiceChkRvc').checked = !!stateData.monitor_voice;
     updateAbUi(stateData);
     renderVoicePresets();
     renderSections();
@@ -1273,6 +1350,43 @@ function renderVoicePresets() {
 async function selectVoicePreset(preset) {
   await fetch('/api/voice', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({preset}) });
   fetchState();
+}
+
+async function setVoiceEngine(voice_engine) {
+  await fetch('/api/voice', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({voice_engine}) });
+  fetchState();
+}
+
+function pushRvcParams() {
+  const rvc_voice = document.getElementById('rvcVoiceSel').value;
+  const rvc_pitch = parseFloat(document.getElementById('rvcPitchSlider').value);
+  const rvc_block_ms = parseInt(document.getElementById('rvcBlockSel').value, 10);
+  document.getElementById('rvcPitchTxt').textContent = (rvc_pitch > 0 ? '+' : '') + rvc_pitch.toFixed(1) + 'st';
+  clearTimeout(voiceDragTimer);
+  voiceDragTimer = setTimeout(async () => {
+    voiceDragTimer = null;
+    await fetch('/api/voice', {
+      method: 'POST',
+      headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ rvc_voice, rvc_pitch, rvc_block_ms })
+    });
+    fetchState();
+  }, 120);
+}
+
+function pushRvcDenoise() {
+  const denoise = parseInt(document.getElementById('rvcDenoiseSlider').value, 10) / 100.0;
+  document.getElementById('rvcDenoiseTxt').textContent = Math.round(denoise * 100) + '%';
+  clearTimeout(voiceDragTimer);
+  voiceDragTimer = setTimeout(async () => {
+    voiceDragTimer = null;
+    await fetch('/api/voice', {
+      method: 'POST',
+      headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ denoise })
+    });
+    fetchState();
+  }, 120);
 }
 
 function pushVoiceCustom() {
@@ -1343,8 +1457,10 @@ async function abUploadWav(input) {
   fetchState();
 }
 
-async function pushVoiceMonitor() {
-  const monitor_voice = document.getElementById('monVoiceChk').checked;
+async function pushVoiceMonitor(val) {
+  const monitor_voice = (typeof val === 'boolean') ? val : document.getElementById('monVoiceChk').checked;
+  document.getElementById('monVoiceChk').checked = monitor_voice;
+  document.getElementById('monVoiceChkRvc').checked = monitor_voice;
   await fetch('/api/voice', {
     method: 'POST',
     headers: {'Content-Type':'application/json'},
@@ -1623,11 +1739,17 @@ class PhoneMicController:
             monitor_sfx_volume=float(cfg.get("monitor_sfx_volume", 0.60)),
             monitor_device_name=str(cfg.get("monitor_device", "")),
             voice_preset=str(cfg.get("voice_preset", "vn_girl")),
+            voice_engine=str(cfg.get("voice_engine", "rvc")),
+            rvc_voice=str(cfg.get("rvc_voice", "tsukuyomi")),
+            rvc_pitch=float(cfg.get("rvc_pitch", 11.0)),
+            rvc_block_ms=int(cfg.get("rvc_block_ms", 360)),
             voice_pitch=cfg.get("voice_pitch", 5.0),
             voice_formant=cfg.get("voice_formant", 1.15),
             voice_denoise=cfg.get("voice_denoise", 0.35),
             monitor_voice=monitor_voice,
         )
+        if not force_no_speaker:
+            self.audio.voice_changer.preload_rvc_if_active()
         self.ab_lock = threading.Lock()
         self.ab_recording = False
         self.ab_buffer = []
@@ -1687,6 +1809,15 @@ class PhoneMicController:
             "voice_pitch": vst["pitch"],
             "voice_formant": vst["formant"],
             "voice_denoise": vst["denoise"],
+            "voice_engine": vst["engine_mode"],
+            "rvc_available": vst["rvc_available"],
+            "rvc_ready": vst["rvc_ready"],
+            "rvc_provider": vst["rvc_provider"],
+            "rvc_voice": vst["rvc_voice"],
+            "rvc_voices": vst["rvc_voices"],
+            "rvc_pitch": vst["rvc_pitch"],
+            "rvc_block_ms": vst["rvc_block_ms"],
+            "rvc_infer_ms": vst["rvc_infer_ms"],
             "monitor_voice": self.audio.monitor_voice,
             "voice_presets": get_presets_list(),
             "ab_recording": self.ab_recording,
@@ -1743,12 +1874,29 @@ class PhoneMicController:
         return self._ab_process_raw(raw)
 
     def apply_voice(self, data: dict):
+        if "voice_engine" in data and data["voice_engine"] is not None:
+            st = self.audio.voice_changer.set_engine_mode(str(data["voice_engine"]))
+            self.cfg["voice_engine"] = st["engine_mode"]
+            if st["engine_mode"] == "rvc":
+                self.audio.voice_changer.preload_rvc_if_active()
         if "preset" in data and data["preset"] is not None:
             st = self.audio.voice_changer.set_preset(str(data["preset"]))
             self.cfg["voice_preset"] = st["preset"]
             self.cfg["voice_pitch"] = st["pitch"]
             self.cfg["voice_formant"] = st["formant"]
             self.cfg["voice_denoise"] = st["denoise"]
+            self.cfg["rvc_voice"] = st["rvc_voice"]
+            self.cfg["rvc_pitch"] = st["rvc_pitch"]
+        if "rvc_voice" in data or "rvc_pitch" in data or "rvc_block_ms" in data:
+            st = self.audio.voice_changer.set_rvc_params(
+                voice_id=data.get("rvc_voice"),
+                pitch=data.get("rvc_pitch"),
+                block_ms=data.get("rvc_block_ms"),
+            )
+            self.cfg["voice_preset"] = st["preset"]
+            self.cfg["rvc_voice"] = st["rvc_voice"]
+            self.cfg["rvc_pitch"] = st["rvc_pitch"]
+            self.cfg["rvc_block_ms"] = st["rvc_block_ms"]
         if "pitch" in data or "formant" in data or "denoise" in data:
             st = self.audio.voice_changer.set_params(
                 pitch=data.get("pitch"),
@@ -2078,12 +2226,31 @@ def run_tray_app():
         new_val = not bool(cfg.get("monitor_voice", False))
         controller.apply_voice({"monitor_voice": new_val})
 
+    def make_engine_handler(mode):
+        def _handler(icon, item):
+            controller.apply_voice({"voice_engine": mode})
+        return _handler
+
     def make_voice_handler(preset_id):
         def _handler(icon, item):
             controller.apply_voice({"preset": preset_id})
         return _handler
 
     voice_menu_items = [
+        pystray.MenuItem(
+            "Engine: AI RVC Local (Radeon 780M)",
+            make_engine_handler("rvc"),
+            checked=lambda item: controller.audio.voice_changer.get_state()["engine_mode"] == "rvc",
+            radio=True,
+        ),
+        pystray.MenuItem(
+            "Engine: DSP Nhanh (Praat)",
+            make_engine_handler("dsp"),
+            checked=lambda item: controller.audio.voice_changer.get_state()["engine_mode"] == "dsp",
+            radio=True,
+        ),
+        pystray.Menu.SEPARATOR,
+    ] + [
         pystray.MenuItem(
             VOICE_PRESETS[pid]["label"],
             make_voice_handler(pid),

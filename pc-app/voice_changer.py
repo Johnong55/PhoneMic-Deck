@@ -9,6 +9,25 @@ try:
 except ImportError:
     HAS_PRAAT = False
 
+try:
+    from rvc_onnx import RvcRealtimeEngine, is_rvc_available, list_rvc_voices
+    HAS_RVC = True
+except ImportError:
+    RvcRealtimeEngine = None
+    HAS_RVC = False
+    def is_rvc_available():
+        return False
+    def list_rvc_voices():
+        return []
+
+RVC_PRESET_MAP = {
+    "vn_girl": ("tsukuyomi", 11.0),
+    "vn_soft": ("tokina_shigure", 9.0),
+    "banhbeo": ("amitaro", 12.0),
+    "anime": ("amitaro", 13.0),
+    "deep": ("tokina_shigure", -6.0),
+}
+
 PRESET_ORDER = ["off", "vn_girl", "vn_soft", "banhbeo", "anime", "deep"]
 
 VOICE_PRESETS = {
@@ -386,7 +405,17 @@ class RealtimeVoiceChanger:
     MAX_LAG = 144       # ±6 ms WSOLA alignment search
     CENTER_START = 1620 # 67.5 ms into window
 
-    def __init__(self, preset: str = "off", pitch: float = None, formant: float = None, denoise: float = None):
+    def __init__(
+        self,
+        preset: str = "off",
+        pitch: float = None,
+        formant: float = None,
+        denoise: float = None,
+        engine_mode: str = "rvc",
+        rvc_voice: str = "tsukuyomi",
+        rvc_pitch: float = 11.0,
+        rvc_block_ms: int = 360,
+    ):
         self._lock = threading.Lock()
 
         self.preset = "off"
@@ -396,6 +425,16 @@ class RealtimeVoiceChanger:
         self.hp_hz = 0.0
         self.scoop_db = 0.0
         self.presence_db = 0.0
+
+        self.engine_mode = "rvc" if (engine_mode == "rvc" and is_rvc_available()) else "dsp"
+        self.rvc_voice = str(rvc_voice or "tsukuyomi")
+        self.rvc_pitch = float(11.0 if rvc_pitch is None else rvc_pitch)
+        self.rvc_block_ms = int(360 if rvc_block_ms is None else rvc_block_ms)
+        self._rvc = (
+            RvcRealtimeEngine(voice_id=self.rvc_voice, pitch=self.rvc_pitch, block_ms=self.rvc_block_ms)
+            if (HAS_RVC and is_rvc_available())
+            else None
+        )
 
         t = (np.arange(self.XFADE, dtype=np.float32) + 0.5) / float(self.XFADE)
         self._fade_in = (0.5 * (1.0 - np.cos(np.pi * t))).astype(np.float32)
@@ -466,6 +505,8 @@ class RealtimeVoiceChanger:
         self._decim_phase = 0
 
     def is_bypassed(self) -> bool:
+        if self.engine_mode == "rvc" and self._rvc is not None:
+            return self.preset == "off"
         return (
             self.preset == "off"
             and abs(self.pitch) < 0.05
@@ -473,10 +514,46 @@ class RealtimeVoiceChanger:
             and self.denoise < 0.01
         )
 
+    def set_engine_mode(self, mode: str) -> dict:
+        m = str(mode or "dsp").lower()
+        with self._lock:
+            if m == "rvc" and self._rvc is not None and is_rvc_available():
+                self.engine_mode = "rvc"
+                self._rvc.reset_stream()
+                if self.preset != "off":
+                    self._rvc.set_config(voice_id=self.rvc_voice, pitch=self.rvc_pitch, block_ms=self.rvc_block_ms)
+            else:
+                self.engine_mode = "dsp"
+                self._reset_dsp_state_locked()
+            return self.get_state_locked()
+
+    def set_rvc_params(self, voice_id=None, pitch=None, block_ms=None) -> dict:
+        with self._lock:
+            if voice_id is not None:
+                self.rvc_voice = str(voice_id)
+                if self.preset == "off":
+                    self.preset = "custom"
+            if pitch is not None:
+                self.rvc_pitch = max(-16.0, min(16.0, float(pitch)))
+            if block_ms is not None:
+                self.rvc_block_ms = max(240, min(480, int(block_ms)))
+            if self._rvc is not None:
+                self._rvc.set_config(
+                    voice_id=self.rvc_voice if voice_id is not None else None,
+                    pitch=self.rvc_pitch if pitch is not None else None,
+                    block_ms=self.rvc_block_ms if block_ms is not None else None,
+                )
+            return self.get_state_locked()
+
+    def preload_rvc_if_active(self):
+        if self.engine_mode == "rvc" and self._rvc is not None and not self._rvc.is_ready():
+            threading.Thread(target=self._rvc.ensure_loaded, args=(self.rvc_voice,), daemon=True).start()
+
     def set_preset(self, preset_id: str) -> dict:
         if preset_id not in VOICE_PRESETS:
             preset_id = "off"
         p = VOICE_PRESETS[preset_id]
+        rvc_update = None
         with self._lock:
             was_bypass = self.is_bypassed()
             self.preset = p["id"]
@@ -489,7 +566,17 @@ class RealtimeVoiceChanger:
             self._rebuild_eq_locked()
             if was_bypass and not self.is_bypassed():
                 self._reset_dsp_state_locked()
-            return self.get_state_locked()
+                if self._rvc is not None:
+                    self._rvc.reset_stream()
+            if self.engine_mode == "rvc" and preset_id in RVC_PRESET_MAP and self._rvc is not None:
+                vid, r_pitch = RVC_PRESET_MAP[preset_id]
+                self.rvc_voice = vid
+                self.rvc_pitch = float(r_pitch)
+                rvc_update = (vid, float(r_pitch))
+            st = self.get_state_locked()
+        if rvc_update is not None and self._rvc is not None:
+            self._rvc.set_config(voice_id=rvc_update[0], pitch=rvc_update[1])
+        return st
 
     def set_params(self, pitch=None, formant=None, denoise=None) -> dict:
         with self._lock:
@@ -517,12 +604,26 @@ class RealtimeVoiceChanger:
             return self.get_state_locked()
 
     def get_state_locked(self) -> dict:
+        rvc_avail = is_rvc_available()
+        rvc_voices_ui = [
+            {"id": v["id"], "label": v["label"], "default_pitch": v["default_pitch"]}
+            for v in list_rvc_voices()
+        ]
         return {
             "preset": self.preset,
             "pitch": round(self.pitch, 2),
             "formant": round(self.formant, 3),
             "denoise": round(self.denoise, 2),
-            "engine": "yin-praat-psola-rn" if HAS_PRAAT else "bypass",
+            "engine": "rvc-onnx-dml" if (self.engine_mode == "rvc" and self._rvc is not None) else ("yin-praat-psola-rn" if HAS_PRAAT else "bypass"),
+            "engine_mode": self.engine_mode,
+            "rvc_available": rvc_avail,
+            "rvc_ready": bool(self._rvc is not None and self._rvc.is_ready()),
+            "rvc_provider": self._rvc.get_provider() if self._rvc is not None else "unavailable",
+            "rvc_voice": self.rvc_voice,
+            "rvc_voices": rvc_voices_ui,
+            "rvc_pitch": round(self.rvc_pitch, 1),
+            "rvc_block_ms": int(self.rvc_block_ms),
+            "rvc_infer_ms": self._rvc.get_infer_ms() if self._rvc is not None else 0.0,
         }
 
     def get_state(self) -> dict:
@@ -639,6 +740,33 @@ class RealtimeVoiceChanger:
         with self._lock:
             if self.is_bypassed():
                 return mono_48k
+            if self.engine_mode == "rvc" and self._rvc is not None:
+                use_rvc = True
+                denoise_val = float(self.denoise)
+                n_in = len(mono_48k)
+                if denoise_val >= 0.05:
+                    filtered_in, self._decim_zi = sosfilt(
+                        self._decim_sos, mono_48k.astype(np.float64, copy=False), zi=self._decim_zi
+                    )
+                    sig_24k = filtered_in[self._decim_phase :: 2].astype(np.float32)
+                    self._decim_phase = (self._decim_phase + n_in) & 1
+                    sig_24k, self._rumble_zi = sosfilt(self._rumble_sos, sig_24k, zi=self._rumble_zi)
+                    sig_24k = self._denoiser.process(sig_24k.astype(np.float32, copy=False), denoise_val)
+                    up = np.zeros(len(sig_24k) * 2, dtype=np.float64)
+                    up[::2] = sig_24k * 2.0
+                    clean_48k, self._ups_zi = sosfilt(self._ups_sos, up, zi=self._ups_zi)
+                    rvc_in = clean_48k[:n_in].astype(np.float32)
+                else:
+                    rvc_in = mono_48k.astype(np.float32, copy=False)
+            else:
+                use_rvc = False
+
+        if use_rvc:
+            return self._rvc.process_streaming(rvc_in)
+
+        with self._lock:
+            if self.is_bypassed():
+                return mono_48k
 
             pitch_mult = float(2.0 ** (self.pitch / 12.0))
             formant_ratio = float(self.formant)
@@ -724,11 +852,18 @@ class RealtimeVoiceChanger:
     def process_offline(self, mono_48k: np.ndarray) -> np.ndarray:
         """Process a complete recording cleanly (exact 1:1 length) for A/B Before/After comparison."""
         st = self.get_state()
+        if st["preset"] == "off" and st["engine_mode"] == "rvc":
+            return mono_48k.astype(np.float32, copy=True)
+
+        if st["engine_mode"] == "rvc" and self._rvc is not None:
+            return self._rvc.process_offline(mono_48k.astype(np.float32, copy=False), pitch_override=st["rvc_pitch"])
+
         inst = RealtimeVoiceChanger(
             preset=st["preset"] if st["preset"] != "custom" else "vn_girl",
             pitch=st["pitch"],
             formant=st["formant"],
             denoise=st["denoise"],
+            engine_mode="dsp",
         )
         if inst.is_bypassed():
             return mono_48k.astype(np.float32, copy=True)
